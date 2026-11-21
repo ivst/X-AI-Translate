@@ -156,6 +156,34 @@
     return error;
   }
 
+  // Chrome's built-in Japanese model returns only the first line of a
+  // multi-line or space-separated input (verified against Chrome 158), so
+  // paragraph/sentence segments are translated individually and re-joined.
+  const MAX_TRANSLATION_SEGMENTS = 12;
+  function splitTranslationSegments(text) {
+    const lines = String(text).split(/\n+/u);
+    const segments = [];
+    lines.forEach((line, lineIndex) => {
+      const sentences = line.split(/(?<=[。！？])/u).map((sentence) => sentence.trim()).filter(Boolean);
+      sentences.forEach((sentence, sentenceIndex) => {
+        const endsLine = sentenceIndex === sentences.length - 1;
+        segments.push({
+          text: sentence,
+          join: endsLine ? (lineIndex === lines.length - 1 ? "" : "\n") : " "
+        });
+      });
+    });
+    return segments;
+  }
+
+  function clampTranslationSegments(segments) {
+    if (segments.length <= MAX_TRANSLATION_SEGMENTS) return segments;
+    const head = segments.slice(0, MAX_TRANSLATION_SEGMENTS - 1);
+    const tail = segments.slice(MAX_TRANSLATION_SEGMENTS - 1)
+      .map((segment) => segment.text + segment.join).join(" ");
+    return [...head, { text: tail, join: "" }];
+  }
+
   // No awaits before create(): a prepared manual click starts the native
   // download in its original event handler.
   async function translatePrepared(text, { api, pair, availability }, onProgress) {
@@ -179,9 +207,19 @@
         }
         throw error;
       }
-      const result = await translator.translate(text);
-      if (typeof result !== "string" || !result.trim()) throw new Error("Chrome Translator returned an empty response.");
-      return result;
+      const segments = clampTranslationSegments(splitTranslationSegments(text));
+      if (segments.length <= 1) {
+        const result = await translator.translate(segments[0]?.text || text);
+        if (typeof result !== "string" || !result.trim()) throw new Error("Chrome Translator returned an empty response.");
+        return result;
+      }
+      let output = "";
+      for (const segment of segments) {
+        const piece = await translator.translate(segment.text);
+        if (typeof piece !== "string" || !piece.trim()) throw new Error("Chrome Translator returned an empty response.");
+        output += piece.trim() + segment.join;
+      }
+      return output.trim();
     } finally {
       translator?.destroy?.();
     }

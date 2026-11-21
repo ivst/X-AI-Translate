@@ -546,6 +546,18 @@ function getInlineContainer(el) {
   return el.parentElement;
 }
 
+// Rendered text keeps the source's paragraph breaks (innerText turns <br> and
+// block boundaries into newlines). The built-in Translator truncates
+// multi-line input, so the translation path splits on those breaks.
+function getInlineText(el) {
+  try {
+    const rendered = typeof el?.innerText === "string" ? el.innerText : "";
+    return (rendered || el?.textContent || "").trim();
+  } catch (_) {
+    return String(el?.textContent || "").trim();
+  }
+}
+
 function isXInlineTarget(el) {
   return Boolean(el.closest(TWEET_TEXT_SELECTOR));
 }
@@ -739,7 +751,7 @@ function ensureInlineResult(el) {
 }
 
 function startInlineTranslation(el, btn, result, strings, options = {}) {
-  const textToTranslate = el.textContent?.trim() || "";
+  const textToTranslate = getInlineText(el);
   if (!textToTranslate || btn?.classList.contains(TRANSLATE_LOADING_CLASS)) {
     return false;
   }
@@ -822,7 +834,7 @@ function enhanceInlineText(el) {
     return;
   }
 
-  const text = el.textContent?.trim() || "";
+  const text = getInlineText(el);
   const previousText = inlineProcessedTexts.get(el);
   if (previousText === text && hasExisting) {
     return;
@@ -843,7 +855,7 @@ function enhanceInlineText(el) {
         if (inlineLanguageDetection.get(el) !== pending) return;
         pending.language = language;
         pending.pending = false;
-        if (el.isConnected && el.textContent?.trim() === text) enhanceInlineText(el);
+        if (el.isConnected && getInlineText(el) === text) enhanceInlineText(el);
       });
       return;
     }

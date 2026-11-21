@@ -73,7 +73,8 @@ test("Chrome local provider uses the detected pair and releases its translator",
 
 test("short Japanese kana including half-width Katakana uses a safe script fallback", async () => {
   const raw = "ドレミファソラシド。ｼｮｳ";
-  let pair, sample, translatedInput;
+  let pair, sample;
+  const calls = [];
   const t = tools({
     detect: async text => {
       sample = text;
@@ -81,14 +82,14 @@ test("short Japanese kana including half-width Katakana uses a safe script fallb
     },
     translator: {
       async availability(options) { pair = options; return "available"; },
-      async create() { return { translate: async text => { translatedInput = text; return "Do re mi"; }, destroy() {} }; }
+      async create() { return { translate: async text => { calls.push(text); return "Do re mi"; }, destroy() {} }; }
     }
   });
-  assert.equal(await t.translateLocally(raw, "auto", "ru"), "Do re mi");
+  assert.equal(await t.translateLocally(raw, "auto", "ru"), "Do re mi Do re mi");
   assert.equal(pair.sourceLanguage, "ja");
   assert.equal(pair.targetLanguage, "ru");
   assert.equal(sample, "ドレミファソラシド。ショウ", "normalize half-width kana for detection only");
-  assert.equal(translatedInput, raw, "the original text is sent to Translator");
+  assert.deepEqual(calls, ["ドレミファソラシド。", "ｼｮｳ"], "each sentence segment is translated");
   assert.equal(await t.detectReliableLanguage("ｼｮｳ"), "ja");
   assert.equal(await t.detectReliableLanguage("日本語です"), "ja");
   assert.equal(await t.detectReliableLanguage("안녕"), "ko");
@@ -151,20 +152,22 @@ test("hashtags and mentions do not dilute language detection", async () => {
 
 test("mixed-script posts with tags still translate from auto detection", async () => {
   const japanese = "＼次回予告！／\n「#AKB48のささやきラジオ ～たぶん山梨、石川、福井、山口でしか流れないから！」 11月16日も #山内瑞葵 @MizukiYamauchi さんと #髙橋彩音 @__ayn1230 さんでお送りします！お楽しみに～！\n\n#AKB48　#YBSラジオ\n\n11/23/月 19:30-20:00📱radiko\nhttps://radiko.jp/share/?sid=YBS&t=20261123193000";
-  let pair, translatedInput;
+  let pair;
+  const calls = [];
   const t = tools({
     detect: async (sample) => (/MizukiYamauchi|#AKB48/.test(sample)
       ? { isReliable: true, languages: [{ language: "en", percentage: 55 }, { language: "ja", percentage: 45 }] }
       : { isReliable: true, languages: [{ language: "ja", percentage: 97 }, { language: "en", percentage: 3 }] }),
     translator: {
       async availability(options) { pair = options; return "available"; },
-      async create() { return { translate: async text => { translatedInput = text; return "Next episode preview"; }, destroy() {} }; }
+      async create() { return { translate: async text => { calls.push(text); return text; }, destroy() {} }; }
     }
   });
-  assert.equal(await t.translateLocally(japanese, "auto", "en"), "Next episode preview");
+  const output = await t.translateLocally(japanese, "auto", "en");
   assert.equal(pair.sourceLanguage, "ja");
   assert.equal(pair.targetLanguage, "en");
-  assert.equal(translatedInput, japanese, "the original post is translated unchanged");
+  assert.ok(calls.length > 1, "multi-line posts are translated per segment");
+  assert.equal(output.replace(/\s+/gu, ""), japanese.replace(/\s+/gu, ""), "every segment is translated");
 });
 
 test("Chrome local provider reports unavailable API, pair, and activation without fallback", async () => {
@@ -310,4 +313,36 @@ test("a hung availability check times out, releases the shared promise and allow
   await Promise.resolve();
   assert.equal(await t.createManualTranslationPreparation().translate("third", "en", "ru"), "Recovered");
   assert.equal(checks, 2, "late timed-out result must not poison the cache");
+});
+
+test("multi-line Japanese input is translated per segment", async () => {
+  const calls = [];
+  const t = tools({
+    translator: {
+      async availability() { return "available"; },
+      async create() { return { translate: async (text) => { calls.push(text); return `[${text}]`; }, destroy() {} }; }
+    }
+  });
+  const text = "今日はガラポン無理そうだな\n\n前回やった時は260連続白球で135K目で初めて赤球が出るという酷い仕様だったけど";
+  const output = await t.translateLocally(text, "ja", "ru");
+  assert.deepEqual(calls, [
+    "今日はガラポン無理そうだな",
+    "前回やった時は260連続白球で135K目で初めて赤球が出るという酷い仕様だったけど"
+  ], "each paragraph is translated separately");
+  assert.equal(output, "[今日はガラポン無理そうだな]\n[前回やった時は260連続白球で135K目で初めて赤球が出るという酷い仕様だったけど]");
+});
+
+test("sentence punctuation splits single-line text for translation", async () => {
+  const calls = [];
+  const t = tools({
+    translator: {
+      async availability() { return "available"; },
+      async create() { return { translate: async (text) => { calls.push(text); return `[${text}]`; }, destroy() {} }; }
+    }
+  });
+  const output = await t.translateLocally("一文目。二文目。", "ja", "en");
+  assert.deepEqual(calls, ["一文目。", "二文目。"]);
+  assert.equal(output, "[一文目。] [二文目。]");
+  assert.equal(await t.translateLocally("一文だけ", "ja", "en"), "[一文だけ]", "single-sentence input stays whole");
+  assert.deepEqual(calls.slice(-1), ["一文だけ"]);
 });

@@ -143,7 +143,7 @@ test("popup local auto-detection translates the reported short Japanese string",
       async create() { return { translate: async text => { passedText = text; return "До ре ми"; }, destroy() {} }; }
     }
   });
-  const raw = "ドレミファソラシド。ｼｮｳ";
+  const raw = "ドレミファソラシドｼｮｳ";
   el("quickInput").value = raw;
   el("quickFrom").value = "auto";
   el("quickTo").value = "ru";

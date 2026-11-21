@@ -183,7 +183,7 @@ test("same-script foreign language detection controls inline buttons and waits f
   assert.ok(container.querySelector(".ai-translate-btn"), "German text is offered for translation into English");
 });
 
-function manualTranslationHarness(config = {}, { strictGesture = false, availability = async () => "downloadable" } = {}) {
+function manualTranslationHarness(config = {}, { strictGesture = false, availability = async () => "downloadable", tweetText = "こんにちは世界", tweetInnerText = tweetText } = {}) {
   const requests = [];
   const timers = new Map();
   const documentEvents = {};
@@ -213,7 +213,7 @@ function manualTranslationHarness(config = {}, { strictGesture = false, availabi
   const container = element();
   const body = element();
   const tweet = {
-    textContent: "こんにちは世界", isConnected: true, parentElement: container,
+    textContent: tweetText, innerText: tweetInnerText, isConnected: true, parentElement: container,
     closest(selector) { return selector === '[data-testid="tweetText"]' ? this : null; }
   };
   const context = vm.createContext({
@@ -400,4 +400,15 @@ test("the inline button waits for its prepared pair before the first click", asy
   h.translations[0].resolve("Hello");
   await settleTranslation();
   assert.equal(h.container.querySelector(".ai-translate-result").textContent, "Hello");
+});
+
+test("inline translation keeps rendered line breaks for the provider", async () => {
+  const h = manualTranslationHarness({ provider: "googletranslate" }, {
+    tweetText: "一行目\n\n二行目",
+    tweetInnerText: "一行目\n\n二行目"
+  });
+  h.click(h.container.querySelector(".ai-translate-btn"));
+  const request = h.requests.find((entry) => entry.action === "translateStream");
+  assert.ok(request, "cloud providers still receive the request");
+  assert.equal(request.text, "一行目\n\n二行目", "paragraph breaks from innerText are preserved");
 });
