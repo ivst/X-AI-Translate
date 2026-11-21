@@ -15,6 +15,113 @@
     return normalizeLanguage(code);
   }
 
+  // Script families narrow a detection result: CLD often reports a Latin guess
+  // for short posts, and Han-only text is ambiguous between Chinese and
+  // Japanese. A compatible dominant script is required for every accepted
+  // result; the script is strong evidence on its own for non-Latin writing.
+  const LANGUAGE_SCRIPTS = {
+    en: ["Latin"], fr: ["Latin"], de: ["Latin"], es: ["Latin"], pt: ["Latin"],
+    it: ["Latin"], tr: ["Latin"], nl: ["Latin"], pl: ["Latin"], sv: ["Latin"],
+    da: ["Latin"], no: ["Latin"], nb: ["Latin"], fi: ["Latin"], cs: ["Latin"],
+    sk: ["Latin"], ro: ["Latin"], hu: ["Latin"], id: ["Latin"], ms: ["Latin"],
+    vi: ["Latin"], tl: ["Latin"], hr: ["Latin"], sl: ["Latin"], lt: ["Latin"],
+    lv: ["Latin"], et: ["Latin"],
+    ru: ["Cyrillic"], uk: ["Cyrillic"], bg: ["Cyrillic"], sr: ["Cyrillic"],
+    mk: ["Cyrillic"], be: ["Cyrillic"],
+    ja: ["Kana", "Han"], zh: ["Han"], "zh-Hant": ["Han"], ko: ["Hangul", "Han"],
+    ar: ["Arabic"], fa: ["Arabic"], ur: ["Arabic"], he: ["Hebrew"],
+    el: ["Greek"], th: ["Thai"], hi: ["Devanagari"], bn: ["Bengali"]
+  };
+
+  // Distinctive function words. Short Latin posts are the main source of CLD
+  // false positives (English copy detected as German, etc.), so a Latin guess
+  // needs at least one of the language's own function words unless CLD is
+  // confident (reliable and 80%+).
+  const LATIN_FUNCTION_WORDS = {
+    en: ["the", "and", "to", "of", "is", "are", "it", "this", "that", "with", "for", "you",
+      "your", "was", "were", "here", "there", "what", "how", "not", "have", "has", "do",
+      "does", "did", "can", "will", "would", "should", "be", "been", "from", "by", "my",
+      "we", "they", "he", "she", "in", "on", "at", "just", "very", "really", "like",
+      "love", "good", "nice", "sounds", "thanks", "thank", "please", "let", "let's"],
+    fr: ["le", "les", "des", "du", "et", "est", "que", "qui", "pour", "avec", "dans", "sur",
+      "je", "tu", "il", "elle", "nous", "vous", "comment", "bonjour", "merci", "très",
+      "bien", "oui", "cette", "sont", "pas"],
+    de: ["der", "die", "das", "und", "ist", "nicht", "mit", "für", "auf", "ein", "eine",
+      "ich", "du", "wir", "ihr", "wie", "geht", "dir", "mir", "tag", "guten", "danke",
+      "bitte", "sehr", "gut", "auch", "aber", "oder", "was", "wo"],
+    es: ["los", "las", "del", "que", "por", "para", "con", "hola", "qué", "tal", "muy",
+      "bien", "gracias", "pero", "como", "ustedes", "nosotros", "esta", "este", "son", "una"],
+    pt: ["dos", "das", "uma", "que", "por", "para", "com", "não", "você", "olá", "muito",
+      "bem", "obrigado", "sim", "mas", "como", "esta", "este", "são"],
+    it: ["gli", "una", "che", "per", "con", "non", "ciao", "molto", "bene", "grazie", "sì",
+      "ma", "come", "sono", "questo", "questa"],
+    tr: ["bir", "bu", "için", "ile", "değil", "ben", "sen", "biz", "siz", "nasıl", "çok",
+      "iyi", "evet", "hayır", "ama", "gibi", "merhaba", "teşekkürler"]
+  };
+
+  function letterScript(ch) {
+    if (/\p{Script=Latin}/u.test(ch)) return "Latin";
+    if (/\p{Script=Cyrillic}/u.test(ch)) return "Cyrillic";
+    if (/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(ch)) return "Kana";
+    if (/\p{Script=Han}/u.test(ch)) return "Han";
+    if (/\p{Script=Hangul}/u.test(ch)) return "Hangul";
+    if (/\p{Script=Greek}/u.test(ch)) return "Greek";
+    if (/\p{Script=Arabic}/u.test(ch)) return "Arabic";
+    if (/\p{Script=Hebrew}/u.test(ch)) return "Hebrew";
+    if (/\p{Script=Thai}/u.test(ch)) return "Thai";
+    if (/\p{Script=Devanagari}/u.test(ch)) return "Devanagari";
+    return "Other";
+  }
+
+  function dominantScript(sample) {
+    const counts = {};
+    let total = 0;
+    for (const ch of sample) {
+      if (!/\p{L}/u.test(ch)) continue;
+      total += 1;
+      const script = letterScript(ch);
+      counts[script] = (counts[script] || 0) + 1;
+    }
+    let script = "Other";
+    let max = 0;
+    for (const [name, count] of Object.entries(counts)) {
+      if (count > max) {
+        max = count;
+        script = name;
+      }
+    }
+    return { script, total };
+  }
+
+  function scriptCompatible(language, dominant) {
+    const expected = LANGUAGE_SCRIPTS[language];
+    return !expected || expected.includes(dominant);
+  }
+
+  function isLatinLanguage(language, dominant) {
+    const expected = LANGUAGE_SCRIPTS[language];
+    if (expected) return expected.includes("Latin");
+    return dominant === "Latin";
+  }
+
+  function hasFunctionWord(language, sample) {
+    const words = LATIN_FUNCTION_WORDS[language];
+    if (!words) return false;
+    const tokens = new Set(String(sample).toLowerCase().match(/[\p{L}']+/gu) || []);
+    return words.some((word) => tokens.has(word));
+  }
+
+  // A page-declared language (X/Twitter posts carry lang) is authoritative
+  // only when the post's writing system matches it.
+  function resolveLanguageHint(hint, dominant) {
+    if (!hint) return null;
+    const language = normalizeTranslatorLanguage(hint);
+    if (!language || language === "und" || !/^(?:[a-z]{2,3}|zh-Hant)$/.test(language)) return null;
+    const expected = LANGUAGE_SCRIPTS[language];
+    if (expected && !expected.includes(dominant)) return null;
+    return language;
+  }
+
   // CLD can be unreliable on short strings such as kana-only Japanese.
   // Kana and Hangul provide distinctive evidence, unlike Latin, Cyrillic
   // or Han-only text. Ignore punctuation/digits and require dominance.
@@ -36,7 +143,7 @@
     return null;
   }
 
-  async function detectReliableLanguage(text) {
+  async function detectReliableLanguage(text, hint) {
     if (!String(text).trim()) return null;
     // Normalize for detection only (e.g. half-width ｶﾀｶﾅ). The translation
     // receives the original text, so formatting and compatibility forms stay intact.
@@ -52,6 +159,8 @@
       .trim()
       .slice(0, 4096);
     if (!/\p{L}/u.test(sample)) return null;
+    const hinted = resolveLanguageHint(hint, dominantScript(sample).script);
+    if (hinted) return hinted;
     if (!globalThis.chrome?.i18n?.detectLanguage) return detectDistinctiveScript(sample);
     const cached = detectionCache.get(sample);
     if (cached) {
@@ -74,21 +183,30 @@
 
   async function detectLanguageSample(sample) {
     const fallback = () => detectDistinctiveScript(sample);
+    const profile = dominantScript(sample);
     let timeout;
     try {
       const result = await Promise.race([
         chrome.i18n.detectLanguage(sample),
         new Promise((resolve) => { timeout = setTimeout(() => resolve(null), 1500); })
       ]);
-      if (!result || !Array.isArray(result.languages)) return { language: fallback(), cacheable: false };
-      if (!result.isReliable) return { language: fallback(), cacheable: true };
+      if (!result || !Array.isArray(result.languages) || result.languages.length === 0) {
+        return { language: fallback(), cacheable: false };
+      }
       const best = [...result.languages].sort((a, b) => b.percentage - a.percentage)[0];
       const language = normalizeTranslatorLanguage(best?.language);
-      return {
-        language: best?.percentage >= 80 && /^(?:[a-z]{2,3}|zh-Hant)$/.test(language) && language !== "und"
-          ? language : fallback(),
-        cacheable: true
-      };
+      if (!language || language === "und" || !/^(?:[a-z]{2,3}|zh-Hant)$/.test(language)) {
+        return { language: fallback(), cacheable: true };
+      }
+      // CLD flags almost every short post as unreliable, and a 100% guess can
+      // still be wrong (English detected as German). Accept when the writing
+      // system matches and either CLD is confident or the language leaves
+      // lexical evidence; the script alone is enough for non-Latin writing.
+      const confident = result.isReliable && best.percentage >= 80;
+      const latin = isLatinLanguage(language, profile.script);
+      const accepted = scriptCompatible(language, profile.script)
+        && (confident || (latin ? hasFunctionWord(language, sample) : true));
+      return { language: accepted ? language : fallback(), cacheable: true };
     } catch (_) {
       return { language: fallback(), cacheable: false };
     } finally {
@@ -132,13 +250,13 @@
     return pending;
   }
 
-  async function prepareLocalTranslation(text, sourceLang, targetLang, reuseRecent = false) {
+  async function prepareLocalTranslation(text, sourceLang, targetLang, reuseRecent = false, hint = "") {
     const api = globalThis.Translator;
     if (!api?.availability || !api?.create) {
       throw new Error("Chrome Built-in Translator is unavailable in this document. Use a supported desktop Chrome (138+) or choose another provider.");
     }
     const source = sourceLang === "auto" || !sourceLang
-      ? await detectReliableLanguage(text) : normalizeTranslatorLanguage(sourceLang);
+      ? await detectReliableLanguage(text, hint) : normalizeTranslatorLanguage(sourceLang);
     const target = normalizeTranslatorLanguage(targetLang);
     if (!source) throw new Error("Could not reliably detect the source language. Select it explicitly.");
     if (source === target) return { api, pair: null };
@@ -236,20 +354,21 @@
   function createManualTranslationPreparation() {
     let current;
     function clear() { current = undefined; }
-    function prepare(text, sourceLang, targetLang) {
-      if (current?.text === text && current.sourceLang === sourceLang && current.targetLang === targetLang) {
+    function prepare(text, sourceLang, targetLang, hint = "") {
+      if (current?.text === text && current.sourceLang === sourceLang
+        && current.targetLang === targetLang && current.hint === hint) {
         return current;
       }
-      const entry = { text, sourceLang, targetLang };
+      const entry = { text, sourceLang, targetLang, hint };
       current = entry;
-      entry.pending = prepareLocalTranslation(text, sourceLang, targetLang, true).then(
+      entry.pending = prepareLocalTranslation(text, sourceLang, targetLang, true, hint).then(
         value => { entry.value = value; },
         error => { entry.failed = true; entry.error = error; }
       );
       return entry;
     }
-    async function translate(text, sourceLang, targetLang, onProgress) {
-      const entry = prepare(text, sourceLang, targetLang);
+    async function translate(text, sourceLang, targetLang, onProgress, hint = "") {
+      const entry = prepare(text, sourceLang, targetLang, hint);
       try {
         if (!entry.value && !entry.failed) await entry.pending;
         if (entry.failed) throw entry.error;

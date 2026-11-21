@@ -183,7 +183,7 @@ test("same-script foreign language detection controls inline buttons and waits f
   assert.ok(container.querySelector(".ai-translate-btn"), "German text is offered for translation into English");
 });
 
-function manualTranslationHarness(config = {}, { strictGesture = false, availability = async () => "downloadable", tweetText = "こんにちは世界", tweetInnerText = tweetText } = {}) {
+function manualTranslationHarness(config = {}, { strictGesture = false, availability = async () => "downloadable", tweetText = "こんにちは世界", tweetInnerText = tweetText, tweetLang = "ja" } = {}) {
   const requests = [];
   const timers = new Map();
   const documentEvents = {};
@@ -214,7 +214,12 @@ function manualTranslationHarness(config = {}, { strictGesture = false, availabi
   const body = element();
   const tweet = {
     textContent: tweetText, innerText: tweetInnerText, isConnected: true, parentElement: container,
-    closest(selector) { return selector === '[data-testid="tweetText"]' ? this : null; }
+    closest(selector) {
+      if (selector === '[data-testid="tweetText"]') return this;
+      if (selector === "[lang]" && tweetLang) return this;
+      return null;
+    },
+    getAttribute(name) { return name === "lang" && tweetLang ? tweetLang : null; }
   };
   const context = vm.createContext({
     chrome: { runtime: {
@@ -411,4 +416,19 @@ test("inline translation keeps rendered line breaks for the provider", async () 
   const request = h.requests.find((entry) => entry.action === "translateStream");
   assert.ok(request, "cloud providers still receive the request");
   assert.equal(request.text, "一行目\n\n二行目", "paragraph breaks from innerText are preserved");
+});
+
+test("page language hints resolve Han-only inline posts", async () => {
+  const h = manualTranslationHarness({ sourceLang: "auto" }, {
+    tweetText: "衣装門前仲町",
+    tweetInnerText: "衣装門前仲町",
+    tweetLang: "ja"
+  });
+  const button = h.container.querySelector(".ai-translate-btn");
+  await settleTranslation();
+  h.click(button);
+  await settleTranslation();
+  assert.equal(h.translations.length, 1, "the annotated pair is prepared before the click");
+  assert.equal(h.translations[0].options.sourceLanguage, "ja");
+  assert.equal(h.translations[0].options.targetLanguage, "en");
 });

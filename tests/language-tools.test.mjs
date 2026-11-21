@@ -23,11 +23,35 @@ test("language detection accepts reliable dominant languages and rejects uncerta
   const uncertain = tools({ result: { isReliable: true, languages: [{ language: "en", percentage: 60 }] } });
   assert.equal(await uncertain.detectReliableLanguage("mixed text"), null);
   const unreliable = tools({ result: { isReliable: false, languages: [{ language: "ru", percentage: 100 }] } });
-  assert.equal(await unreliable.detectReliableLanguage("текст"), null);
+  assert.equal(await unreliable.detectReliableLanguage("текст"), "ru", "Cyrillic script is strong evidence");
   const unknown = tools({ result: { isReliable: true, languages: [{ language: "und", percentage: 100 }] } });
   assert.equal(await unknown.detectReliableLanguage("123"), null);
   const traditional = tools({ result: { isReliable: true, languages: [{ language: "zh-TW", percentage: 100 }] } });
   assert.equal(await traditional.detectReliableLanguage("繁體中文"), "zh-Hant");
+});
+
+test("unreliable Latin guesses need lexical evidence", async () => {
+  const english = tools({ result: { isReliable: false, languages: [{ language: "en", percentage: 100 }] } });
+  assert.equal(await english.detectReliableLanguage("Fun to play with it here👇🏻"), "en");
+  const german = tools({ result: { isReliable: false, languages: [{ language: "de", percentage: 100 }] } });
+  assert.equal(await german.detectReliableLanguage("Cyberpunk wolfie"), null, "no German function words");
+  assert.equal(await german.detectReliableLanguage("Guten Tag, wie geht es dir?"), "de");
+  const sundanese = tools({ result: { isReliable: false, languages: [{ language: "su", percentage: 100 }] } });
+  assert.equal(await sundanese.detectReliableLanguage("Sounds good"), null, "unknown Latin languages need confidence");
+  const french = tools({ result: { isReliable: false, languages: [{ language: "fr", percentage: 100 }] } });
+  assert.equal(await french.detectReliableLanguage("Bonjour, comment ça va?"), "fr");
+});
+
+test("non-Latin scripts accept unreliable results and page hints", async () => {
+  const russian = tools({ result: { isReliable: false, languages: [{ language: "ru", percentage: 100 }] } });
+  assert.equal(await russian.detectReliableLanguage("Привет, как дела?"), "ru");
+  const japanese = tools({ result: { isReliable: false, languages: [{ language: "ja", percentage: 100 }] } });
+  assert.equal(await japanese.detectReliableLanguage("こんにちは、元気ですか？"), "ja");
+  const han = tools({ result: { isReliable: false, languages: [{ language: "zh", percentage: 100 }] } });
+  assert.equal(await han.detectReliableLanguage("衣装門前仲町"), "zh", "Han-only text follows CLD");
+  assert.equal(await han.detectReliableLanguage("衣装門前仲町", "ja"), "ja", "the page hint wins for Han-only text");
+  assert.equal(await han.detectReliableLanguage("衣装門前仲町", "en"), "zh", "a script-mismatched hint is ignored");
+  assert.equal(await han.detectReliableLanguage("пост", "ja"), null, "a hint cannot override the visible script");
 });
 
 test("language detection deduplicates in-flight and completed samples, evicts old entries", async () => {

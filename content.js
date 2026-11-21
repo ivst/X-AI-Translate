@@ -251,7 +251,7 @@ function armInlineStreamTimeout(requestId) {
 
 // Start in the document that received the click, without a service-worker
 // round trip before Translator.create() checks transient user activation.
-async function startManualLocalTranslation(request, isActive, strings, preparation) {
+async function startManualLocalTranslation(request, isActive, strings, preparation, languageHint = "") {
   const { requestId, target, text, sourceLang, targetLang } = request;
   const update = (text, done, error = false) => {
     if (!isActive()) return;
@@ -268,7 +268,8 @@ async function startManualLocalTranslation(request, isActive, strings, preparati
     }
     const translated = await (preparation || globalThis.AITranslateLanguage.createManualTranslationPreparation()).translate(
       text, sourceLang, targetLang,
-      (progress) => update(`${strings.buttonLoading} ${Math.round(progress * 100)}%`, false)
+      (progress) => update(`${strings.buttonLoading} ${Math.round(progress * 100)}%`, false),
+      languageHint
     );
     update(translated, true);
   } catch (err) {
@@ -558,6 +559,19 @@ function getInlineText(el) {
   }
 }
 
+// X posts declare their language on the tweet text. Use the nearest such
+// annotation, but never the page's own <html>/<body> lang (that is the site UI
+// language, not the comment or post language).
+function getLanguageHint(el) {
+  try {
+    const node = el?.closest?.("[lang]");
+    if (!node || node === document.documentElement || node === document.body) return "";
+    return node.getAttribute("lang") || "";
+  } catch (_) {
+    return "";
+  }
+}
+
 function isXInlineTarget(el) {
   return Boolean(el.closest(TWEET_TEXT_SELECTOR));
 }
@@ -781,7 +795,7 @@ function startInlineTranslation(el, btn, result, strings, options = {}) {
     targetLang: currentConfig.targetLang || "en"
   };
   if (options.manual && currentConfig.provider === "chrome") {
-    startManualLocalTranslation(request, () => inlineStreams.has(requestId), strings, options.preparation);
+    startManualLocalTranslation(request, () => inlineStreams.has(requestId), strings, options.preparation, options.languageHint);
     return true;
   }
   const sent = sendMessageSafe(request, (err) => {
@@ -835,6 +849,7 @@ function enhanceInlineText(el) {
   }
 
   const text = getInlineText(el);
+  const languageHint = getLanguageHint(el);
   const previousText = inlineProcessedTexts.get(el);
   if (previousText === text && hasExisting) {
     return;
@@ -851,7 +866,7 @@ function enhanceInlineText(el) {
       removeExisting();
       inlineProcessedTexts.delete(el);
       observeAutoTranslationTarget(el, false);
-      globalThis.AITranslateLanguage.detectReliableLanguage(text).then((language) => {
+      globalThis.AITranslateLanguage.detectReliableLanguage(text, languageHint).then((language) => {
         if (inlineLanguageDetection.get(el) !== pending) return;
         pending.language = language;
         pending.pending = false;
@@ -886,7 +901,7 @@ function enhanceInlineText(el) {
     const preparation = currentConfig.provider === "chrome"
       ? globalThis.AITranslateLanguage?.createManualTranslationPreparation() : null;
     if (preparation) {
-      const entry = preparation.prepare(text, currentConfig.sourceLang || "auto", currentConfig.targetLang || "en");
+      const entry = preparation.prepare(text, currentConfig.sourceLang || "auto", currentConfig.targetLang || "en", languageHint);
       // Keep the first click from landing before the pair is prepared, so
       // Translator.create() runs inside the click's own activation.
       btn.disabled = true;
@@ -895,7 +910,7 @@ function enhanceInlineText(el) {
     }
     btn.addEventListener("click", () => {
       if (btn.disabled) return;
-      startInlineTranslation(el, btn, result, strings, { manual: true, preparation });
+      startInlineTranslation(el, btn, result, strings, { manual: true, preparation, languageHint });
     });
     container.appendChild(btn);
   }
