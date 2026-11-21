@@ -40,11 +40,15 @@
     if (!String(text).trim()) return null;
     // Normalize for detection only (e.g. half-width ｶﾀｶﾅ). The translation
     // receives the original text, so formatting and compatibility forms stay intact.
-    // Social posts often include link destinations (including emoji assets).
-    // They are not linguistic evidence: omit them from CLD/script analysis,
-    // retaining surrounding visible link labels and the original request.
-    const sample = String(text).normalize("NFKC")
-      .replace(/https?:\/\/[^\s<>()\[\]{}]+/giu, " ")
+    // Links, hashtags, mentions and emoji asset URLs are not linguistic
+    // evidence: an English tag run inside a Russian or Japanese post can push
+    // the dominant language below the confidence threshold and make the whole
+    // post untranslatable. Strip them from CLD/script analysis only.
+    const normalized = String(text).normalize("NFKC");
+    const withoutLinks = normalized.replace(/https?:\/\/[^\s<>()\[\]{}]+/giu, " ");
+    const withoutTags = withoutLinks.replace(/(^|[^\p{L}\p{N}_])[#@][\p{L}\p{N}_]+/gu, "$1 ");
+    // Keep the tags when they are the only letters (e.g. a post that is just "#日本語").
+    const sample = (/\p{L}/u.test(withoutTags) ? withoutTags : withoutLinks)
       .trim()
       .slice(0, 4096);
     if (!/\p{L}/u.test(sample)) return null;

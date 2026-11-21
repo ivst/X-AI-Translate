@@ -124,6 +124,49 @@ test("emoji asset URLs and other link destinations are ignored only for language
   assert.equal(await t.detectReliableLanguage("[日本語](https://example.com)"), null, "Han-only visible text stays ambiguous");
 });
 
+test("hashtags and mentions do not dilute language detection", async () => {
+  const japanese = "＼次回予告！／\n「#AKB48のささやきラジオ ～たぶん山梨、石川、福井、山口でしか流れないから！」 11月16日も #山内瑞葵 @MizukiYamauchi さんと #髙橋彩音 @__ayn1230 さんでお送りします！お楽しみに～！\n\n#AKB48　#YBSラジオ\n\n11/23/月 19:30-20:00📱radiko\nhttps://radiko.jp/share/?sid=YBS&t=20261123193000";
+  const russian = "Инфолды со своим оффлайн инвентом меня расстроили, поэтому я попросила друга в Японии заказать мне Nici волка 🥹#BringValkoBack #Valkoisloved #NoValkoNoMoney";
+  const samples = [];
+  const t = tools({
+    detect: async (sample) => {
+      samples.push(sample);
+      // Simulate CLD on the raw post: the English tag run dilutes the dominant language.
+      if (/MizukiYamauchi|BringValkoBack/.test(sample)) {
+        return { isReliable: true, languages: [{ language: "en", percentage: 55 }, { language: "ja", percentage: 45 }] };
+      }
+      return sample.includes("Инфолды")
+        ? { isReliable: true, languages: [{ language: "ru", percentage: 96 }, { language: "en", percentage: 4 }] }
+        : { isReliable: true, languages: [{ language: "ja", percentage: 97 }, { language: "en", percentage: 3 }] };
+    }
+  });
+  assert.equal(await t.detectReliableLanguage(japanese), "ja");
+  assert.equal(await t.detectReliableLanguage(russian), "ru");
+  assert.equal(samples.some(sample => /MizukiYamauchi|BringValkoBack/.test(sample)), false,
+    "hashtags and mentions must not reach the detector");
+  assert.ok(samples.every(sample => !sample.includes("https://")));
+  assert.equal(await t.detectReliableLanguage("#日本語"), "ja", "a tag-only post still detects");
+  assert.equal(await t.detectReliableLanguage("https://radiko.jp/share/?sid=YBS 🍭"), null);
+});
+
+test("mixed-script posts with tags still translate from auto detection", async () => {
+  const japanese = "＼次回予告！／\n「#AKB48のささやきラジオ ～たぶん山梨、石川、福井、山口でしか流れないから！」 11月16日も #山内瑞葵 @MizukiYamauchi さんと #髙橋彩音 @__ayn1230 さんでお送りします！お楽しみに～！\n\n#AKB48　#YBSラジオ\n\n11/23/月 19:30-20:00📱radiko\nhttps://radiko.jp/share/?sid=YBS&t=20261123193000";
+  let pair, translatedInput;
+  const t = tools({
+    detect: async (sample) => (/MizukiYamauchi|#AKB48/.test(sample)
+      ? { isReliable: true, languages: [{ language: "en", percentage: 55 }, { language: "ja", percentage: 45 }] }
+      : { isReliable: true, languages: [{ language: "ja", percentage: 97 }, { language: "en", percentage: 3 }] }),
+    translator: {
+      async availability(options) { pair = options; return "available"; },
+      async create() { return { translate: async text => { translatedInput = text; return "Next episode preview"; }, destroy() {} }; }
+    }
+  });
+  assert.equal(await t.translateLocally(japanese, "auto", "en"), "Next episode preview");
+  assert.equal(pair.sourceLanguage, "ja");
+  assert.equal(pair.targetLanguage, "en");
+  assert.equal(translatedInput, japanese, "the original post is translated unchanged");
+});
+
 test("Chrome local provider reports unavailable API, pair, and activation without fallback", async () => {
   await assert.rejects(tools().translateLocally("text", "en", "ru"), /unavailable/);
   const unavailable = tools({ translator: { availability: async () => "unavailable", create() { assert.fail(); } } });
