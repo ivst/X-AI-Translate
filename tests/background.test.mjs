@@ -667,6 +667,24 @@ check(localRequest.tabId, 42, "Chrome provider routes to the originating tab");
 check(localRequest.message.action, "translateLocally", "Chrome provider uses the document bridge");
 check(localRequest.options.frameId, 0, "Chrome provider targets the main frame");
 check(localUpdates, [{ text: "On-device", done: true }], "Local provider completes stream");
+await call("streamTranslate", "衣装門前仲町", () => {}, { tabId: 42, sourceLang: "auto", languageHint: "ja" });
+check(localRequest.message.languageHint, "ja", "Worker passes the post hint to the document");
+check(localRequest.message.sourceLang, "auto", "Hint does not replace the configured source language");
+let bridgeRequest;
+const bridgeReceived = new Promise(resolve => {
+  chrome.tabs.sendMessage = (tabId, message, options, callback) => {
+    if (message.action === "translateLocally") {
+      bridgeRequest = message;
+      callback({ ok: true, text: "On-device" });
+      resolve();
+    } else if (typeof options === "function") options();
+    else callback?.();
+  };
+});
+listeners.message({ action: "translateStream", text: "衣装門前仲町", sourceLang: "auto", targetLang: "en", languageHint: "ja" }, { id: "extension", tab: { id: 42 } }, () => {});
+await bridgeReceived;
+check(bridgeRequest.languageHint, "ja", "Runtime streaming handler forwards the hint end-to-end");
+await new Promise(resolve => setImmediate(resolve));
 const historySender = { id: "extension", tab: { id: 42 } };
 const recordHistory = (text, error) => new Promise(resolve => {
   check(listeners.message({ action: "recordLocalTranslation", text, error }, historySender, resolve),

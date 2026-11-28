@@ -467,14 +467,15 @@ async function translateDirect(text, config, targetLang, sourceLang, authToken, 
     return translateWithGoogle(text, targetLang, sourceLang, config.apiUrl);
   }
   if (config.provider === "chrome") {
-    return translateInTab(text, sourceLang, targetLang, overrides.tabId);
+    return translateInTab(text, sourceLang, targetLang, overrides.tabId, overrides.languageHint);
   }
   return translateWithDeepL(text, targetLang, sourceLang, config.apiUrl, authToken);
 }
 
-async function translateInTab(text, sourceLang, targetLang, tabId) {
+async function translateInTab(text, sourceLang, targetLang, tabId, languageHint) {
   if (!tabId) throw new Error("Chrome Built-in Translator requires a browser document. Use Quick Translate in the popup.");
-  const payload = { action: "translateLocally", text, sourceLang, targetLang };
+  const payload = { action: "translateLocally", text, sourceLang, targetLang,
+    ...(typeof languageHint === "string" && languageHint ? { languageHint } : {}) };
   const send = () => new Promise((resolve, reject) => {
     chrome.tabs.sendMessage(tabId, payload, { frameId: 0 }, (response) => {
       const error = chrome.runtime.lastError;
@@ -1283,6 +1284,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }, {
       sourceLang: message.sourceLang,
       targetLang: message.targetLang,
+      languageHint: message.languageHint,
       tabId: sender.tab.id,
       incognito: sender.tab.incognito
     }).catch((err) => {

@@ -344,8 +344,8 @@
   }
 
   // Translator is a document API (not exposed in MV3 service workers).
-  async function translateLocally(text, sourceLang, targetLang, onProgress) {
-    return translatePrepared(text, await prepareLocalTranslation(text, sourceLang, targetLang), onProgress);
+  async function translateLocally(text, sourceLang, targetLang, onProgress, hint = "") {
+    return translatePrepared(text, await prepareLocalTranslation(text, sourceLang, targetLang, false, hint), onProgress);
   }
 
   // One preparation per manual control, tied to its exact input and pair.

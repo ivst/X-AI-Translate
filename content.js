@@ -622,8 +622,8 @@ function isAutoTranslationEnabledForHost() {
   return false;
 }
 
-function getAutoTranslationSignature(el, text) {
-  const normalizedText = String(text || "").trim();
+function getAutoTranslationSignature(el) {
+  const normalizedText = getInlineText(el);
   if (!normalizedText || !shouldShowButton(normalizedText, currentConfig.targetLang, el)) {
     return "";
   }
@@ -694,7 +694,7 @@ function finalizeAutoTranslation(el, signature, generation, success) {
 
 function enqueueAutoTranslation(el) {
   if (!isAutoTranslationEnabledForElement(el) || !el.isConnected) return;
-  const signature = getAutoTranslationSignature(el, el.textContent);
+  const signature = getAutoTranslationSignature(el);
   if (!signature || autoTranslationCompleted.get(el) === signature) return;
   const generation = autoTranslationGeneration;
   const pending = autoTranslationPending.get(el);
@@ -721,7 +721,7 @@ function pumpAutoTranslationQueue() {
       continue;
     }
 
-    const signature = getAutoTranslationSignature(task.el, task.el.textContent);
+    const signature = getAutoTranslationSignature(task.el);
     if (signature !== task.signature) {
       autoTranslationPending.delete(task.el);
       continue;
@@ -792,10 +792,11 @@ function startInlineTranslation(el, btn, result, strings, options = {}) {
     target: "inline",
     text: textToTranslate,
     sourceLang: currentConfig.sourceLang || "auto",
-    targetLang: currentConfig.targetLang || "en"
+    targetLang: currentConfig.targetLang || "en",
+    ...(currentConfig.provider === "chrome" ? { languageHint: getLanguageHint(el) } : {})
   };
   if (options.manual && currentConfig.provider === "chrome") {
-    startManualLocalTranslation(request, () => inlineStreams.has(requestId), strings, options.preparation, options.languageHint);
+    startManualLocalTranslation(request, () => inlineStreams.has(requestId), strings, options.preparation, request.languageHint);
     return true;
   }
   const sent = sendMessageSafe(request, (err) => {
@@ -1210,7 +1211,7 @@ if (isExtensionContextValid()) {
           sendResponse({ ok: false, error: "Local translation is unavailable." });
           return;
         }
-        globalThis.AITranslateLanguage.translateLocally(message.text, message.sourceLang, message.targetLang)
+        globalThis.AITranslateLanguage.translateLocally(message.text, message.sourceLang, message.targetLang, undefined, message.languageHint)
           .then((text) => sendResponse({ ok: true, text }))
           .catch((err) => sendResponse({ ok: false, error: err.message || String(err) }));
         return true;

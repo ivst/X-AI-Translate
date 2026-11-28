@@ -370,3 +370,18 @@ test("sentence punctuation splits single-line text for translation", async () =>
   assert.equal(await t.translateLocally("一文だけ", "ja", "en"), "[一文だけ]", "single-sentence input stays whole");
   assert.deepEqual(calls.slice(-1), ["一文だけ"]);
 });
+
+test("worker-driven local translation honors a script-compatible hint only in auto mode", async () => {
+  const pairs = [];
+  const t = tools({
+    result: { isReliable: false, languages: [] },
+    translator: {
+      async availability(pair) { pairs.push(pair); return "available"; },
+      async create() { return { translate: async () => "Translated" }; }
+    }
+  });
+  assert.equal(await t.translateLocally("衣装門前仲町", "auto", "en", undefined, "ja"), "Translated");
+  assert.equal(pairs[0].sourceLanguage, "ja");
+  assert.equal(await t.translateLocally("衣装門前仲町", "zh", "en", undefined, "ja"), "Translated");
+  assert.equal(pairs[1].sourceLanguage, "zh");
+});

@@ -183,7 +183,7 @@ test("same-script foreign language detection controls inline buttons and waits f
   assert.ok(container.querySelector(".ai-translate-btn"), "German text is offered for translation into English");
 });
 
-function manualTranslationHarness(config = {}, { strictGesture = false, availability = async () => "downloadable", tweetText = "こんにちは世界", tweetInnerText = tweetText, tweetLang = "ja" } = {}) {
+function manualTranslationHarness(config = {}, { strictGesture = false, availability = async () => "downloadable", tweetText = "こんにちは世界", tweetInnerText = tweetText, tweetLang = "ja", detect } = {}) {
   const requests = [];
   const timers = new Map();
   const documentEvents = {};
@@ -222,8 +222,8 @@ function manualTranslationHarness(config = {}, { strictGesture = false, availabi
     getAttribute(name) { return name === "lang" && tweetLang ? tweetLang : null; }
   };
   const context = vm.createContext({
-    chrome: { runtime: {
-      id: "extension", lastError: null, onMessage: { addListener() {} },
+    chrome: { ...(detect ? { i18n: { detectLanguage: detect } } : {}), runtime: {
+      id: "extension", lastError: null, onMessage: { addListener(listener) { documentEvents.runtimeMessage = listener; } },
       getURL: path => path,
       sendMessage(message, callback) {
         requests.push(message);
@@ -286,6 +286,8 @@ function manualTranslationHarness(config = {}, { strictGesture = false, availabi
   };
   return {
     requests, translations, container, body, click, selection,
+    receiveLocal: (message) => new Promise(resolve => documentEvents.runtimeMessage(message, { id: "extension" }, resolve)),
+    context,
     makeVisible: () => intersection([{ target: tweet, isIntersecting: true }]),
     expire: () => [...timers.values()].find(timer => timer.delay === 45000).callback()
   };
@@ -431,4 +433,37 @@ test("page language hints resolve Han-only inline posts", async () => {
   assert.equal(h.translations.length, 1, "the annotated pair is prepared before the click");
   assert.equal(h.translations[0].options.sourceLanguage, "ja");
   assert.equal(h.translations[0].options.targetLanguage, "en");
+});
+
+test("automatic translation uses the same rendered multiline text as detection", async () => {
+  const h = manualTranslationHarness({ provider: "googletranslate", sourceLang: "auto", enableXAutoTranslation: true }, {
+    tweetText: "Guten MorgenWie geht es Ihnen?",
+    tweetInnerText: "Guten Morgen\nWie geht es Ihnen?",
+    tweetLang: "",
+    detect: async () => ({ isReliable: true, languages: [{ language: "de", percentage: 100 }] })
+  });
+  await settleTranslation();
+  h.makeVisible();
+  const request = h.requests.find(entry => entry.action === "translateStream");
+  assert.ok(request, "same-script multiline foreign post must be enqueued");
+  assert.equal(request.text, "Guten Morgen\nWie geht es Ihnen?");
+});
+
+test("automatic local translation sends the post hint and the document bridge forwards it", async () => {
+  const h = manualTranslationHarness({ sourceLang: "auto", enableXAutoTranslation: true }, {
+    tweetText: "衣装門前仲町", tweetLang: "ja"
+  });
+  h.makeVisible();
+  const request = h.requests.find(entry => entry.action === "translateStream");
+  assert.ok(request);
+  assert.equal(request.languageHint, "ja");
+  let args;
+  h.context.AITranslateLanguage.translateLocally = async (...values) => {
+    args = values;
+    return "Costume";
+  };
+  const result = await h.receiveLocal({ action: "translateLocally", text: request.text,
+    sourceLang: request.sourceLang, targetLang: request.targetLang, languageHint: request.languageHint });
+  assert.equal(result.ok, true);
+  assert.equal(args[4], "ja");
 });
