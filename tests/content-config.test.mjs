@@ -5,6 +5,9 @@ import { test } from "node:test";
 
 const source = await readFile(new URL("../content.js", import.meta.url), "utf8");
 const languageSource = await readFile(new URL("../language-tools.js", import.meta.url), "utf8");
+const legacyPostSelector = '[data-testid="tweetText"]';
+const currentPostSelector = 'article div[lang][dir="auto"].whitespace-pre-wrap';
+const includesSelector = (list, selector) => list.split(", ").includes(selector);
 
 test("content scripts use the settings message channel and ignore stale responses", () => {
   const requests = [];
@@ -74,7 +77,7 @@ test("completed auto-translations are requested again after inline settings rebu
   };
   const tweet = {
     textContent: "こんにちは世界", isConnected: true, parentElement: container,
-    closest(selector) { return selector === '[data-testid="tweetText"]' ? this : null; }
+    closest(selector) { return includesSelector(selector, legacyPostSelector) ? this : null; }
   };
   function createElement() {
     const classes = new Set();
@@ -152,7 +155,7 @@ test("same-script foreign language detection controls inline buttons and waits f
   };
   const tweet = {
     textContent: "Guten Morgen, wie geht es Ihnen?", isConnected: true, parentElement: container,
-    closest(selector) { return selector === '[data-testid="tweetText"]' ? this : null; }
+    closest(selector) { return includesSelector(selector, legacyPostSelector) ? this : null; }
   };
   function createElement() {
     const node = {
@@ -183,7 +186,7 @@ test("same-script foreign language detection controls inline buttons and waits f
   assert.ok(container.querySelector(".ai-translate-btn"), "German text is offered for translation into English");
 });
 
-function manualTranslationHarness(config = {}, { strictGesture = false, availability = async () => "downloadable", tweetText = "こんにちは世界", tweetInnerText = tweetText, tweetLang = "ja", detect } = {}) {
+function manualTranslationHarness(config = {}, { strictGesture = false, availability = async () => "downloadable", tweetText = "こんにちは世界", tweetInnerText = tweetText, tweetLang = "ja", detect, postSelector = legacyPostSelector } = {}) {
   const requests = [];
   const timers = new Map();
   const documentEvents = {};
@@ -215,7 +218,7 @@ function manualTranslationHarness(config = {}, { strictGesture = false, availabi
   const tweet = {
     textContent: tweetText, innerText: tweetInnerText, isConnected: true, parentElement: container,
     closest(selector) {
-      if (selector === '[data-testid="tweetText"]') return this;
+      if (includesSelector(selector, postSelector)) return this;
       if (selector === "[lang]" && tweetLang) return this;
       return null;
     },
@@ -266,7 +269,7 @@ function manualTranslationHarness(config = {}, { strictGesture = false, availabi
     document: {
       body, documentElement: {}, createElement: element, getElementById: () => null,
       addEventListener(name, callback) { documentEvents[name] = callback; },
-      querySelectorAll() { return [tweet]; }
+      querySelectorAll(selector) { return includesSelector(selector, postSelector) ? [tweet] : []; }
     },
     MutationObserver: class { observe() {} disconnect() {} },
     setTimeout(callback, delay) { timers.set(++timerId, { callback, delay }); return timerId; },
@@ -293,6 +296,22 @@ function manualTranslationHarness(config = {}, { strictGesture = false, availabi
   };
 }
 const settleTranslation = () => new Promise(resolve => setImmediate(resolve));
+
+test("X posts without tweetText use the X inline and automatic translation settings", () => {
+  const markup = { postSelector: currentPostSelector };
+  const manual = manualTranslationHarness({ provider: "googletranslate" }, markup);
+  const button = manual.container.querySelector(".ai-translate-btn");
+  assert.ok(button);
+  manual.click(button);
+  assert.equal(manual.requests.find(entry => entry.action === "translateStream")?.text, "こんにちは世界");
+
+  const auto = manualTranslationHarness({
+    provider: "googletranslate", enableXInlineTranslation: false, enableXAutoTranslation: true
+  }, markup);
+  assert.equal(auto.container.querySelector(".ai-translate-btn"), null);
+  auto.makeVisible();
+  assert.equal(auto.requests.find(entry => entry.action === "translateStream")?.text, "こんにちは世界");
+});
 
 test("manual inline Chrome translation starts locally, reports progress and only saves the final result", async () => {
   const h = manualTranslationHarness();

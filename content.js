@@ -5,13 +5,16 @@ if (window.__aiTranslateContentLoaded) {
 }
 window.__aiTranslateContentLoaded = true;
 
-const TWEET_TEXT_SELECTOR = '[data-testid="tweetText"]';
+const X_POST_TEXT_SELECTOR = [
+  '[data-testid="tweetText"]',
+  // X's current layout puts lang on the original post text.
+  'article div[lang][dir="auto"].whitespace-pre-wrap'
+].join(", ");
 const YOUTUBE_COMMENT_TEXT_SELECTOR = [
   "ytd-comment-thread-renderer #content-text",
   "ytd-comment-view-model #content-text",
   "ytd-comment-renderer #content-text"
 ].join(", ");
-const INLINE_TRANSLATION_TEXT_SELECTOR = `${TWEET_TEXT_SELECTOR}, ${YOUTUBE_COMMENT_TEXT_SELECTOR}`;
 const INLINE_TRANSLATION_HOST_MATCHERS = [
   /(^|\.)x\.com$/i,
   /(^|\.)twitter\.com$/i,
@@ -91,6 +94,7 @@ const currentHostname = window.location.hostname;
 const isXInlinePage = /(^|\.)x\.com$/i.test(currentHostname)
   || /(^|\.)twitter\.com$/i.test(currentHostname);
 const isYoutubeInlinePage = /(^|\.)youtube\.com$/i.test(currentHostname);
+const INLINE_TRANSLATION_TEXT_SELECTOR = isXInlinePage ? X_POST_TEXT_SELECTOR : YOUTUBE_COMMENT_TEXT_SELECTOR;
 const shouldRunInlineTranslation = isInlineTranslationHost(currentHostname);
 
 function isContextInvalidationError(err) {
@@ -573,7 +577,7 @@ function getLanguageHint(el) {
 }
 
 function isXInlineTarget(el) {
-  return Boolean(el.closest(TWEET_TEXT_SELECTOR));
+  return isXInlinePage && Boolean(el.closest(X_POST_TEXT_SELECTOR));
 }
 
 function isYoutubeInlineTarget(el) {
