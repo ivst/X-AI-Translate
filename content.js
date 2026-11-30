@@ -57,6 +57,7 @@ let isMouseSelecting = false;
 let streamSeq = 0;
 const inlineStreams = new Map();
 const inlineControls = new WeakMap();
+const inlineControlOwners = new WeakMap();
 const inlineLanguageDetection = new WeakMap();
 const INLINE_STREAM_TIMEOUT_MS = 45000;
 const AUTO_TRANSLATION_MAX_CONCURRENT = 2;
@@ -494,11 +495,15 @@ function dominantScript(text) {
   return { script: maxKey, count: maxVal, total, buckets };
 }
 
-function shouldShowButton(text, targetLang, el) {
+function matchesInlineSource(state, text, languageHint) {
+  return state?.text === text && state.languageHint === languageHint;
+}
+
+function shouldShowButton(text, targetLang, el, languageHint) {
   const normalized = text.replace(/\s+/g, " ").trim();
   if (!normalized) return false;
   const detected = el && inlineLanguageDetection.get(el);
-  if (detected?.text === text && detected.language) {
+  if (matchesInlineSource(detected, text, languageHint) && detected.language) {
     return globalThis.AITranslateLanguage.normalizeLanguage(detected.language)
       !== globalThis.AITranslateLanguage.normalizeLanguage(targetLang);
   }
@@ -549,12 +554,15 @@ function getInlineContainer(el) {
   return el.parentElement;
 }
 
-function insertInlineControls(el, container, ...controls) {
+function placeInlineControls(el, container, { btn, result }) {
+  const nodes = btn ? [btn, result] : [result];
   if (isXInlinePage && el.closest(X_ARTICLE_TEXT_SELECTOR) === el) {
-    el.after(...controls);
-    return;
+    if (el.nextElementSibling !== nodes[0] || (btn && btn.nextElementSibling !== result)) {
+      el.after(...nodes);
+    }
+  } else if (result.parentElement !== container) {
+    nodes.forEach((node) => container.appendChild(node));
   }
-  controls.forEach((control) => container.appendChild(control));
 }
 
 function getInlineControls(el, container = getInlineContainer(el)) {
@@ -570,8 +578,11 @@ function clearInlineControls(el) {
   const controls = inlineControls.get(el);
   inlineControls.delete(el);
   autoTranslationPending.delete(el);
-  controls?.btn?.remove();
-  controls?.result.remove();
+  if (!controls) return;
+  inlineControlOwners.delete(controls.btn);
+  inlineControlOwners.delete(controls.result);
+  controls.btn?.remove();
+  controls.result.remove();
 }
 
 function isCanonicalInlineTarget(el) {
@@ -658,13 +669,16 @@ function isAutoTranslationEnabledForHost() {
   return false;
 }
 
-function getAutoTranslationSignature(el) {
-  const normalizedText = getInlineText(el);
-  if (!normalizedText || !shouldShowButton(normalizedText, currentConfig.targetLang, el)) {
+function getAutoTranslationSignature(el, controls) {
+  const text = getInlineText(el);
+  const languageHint = getLanguageHint(el);
+  if (!matchesInlineSource(controls, text, languageHint)
+      || !shouldShowButton(text, currentConfig.targetLang, el, languageHint)) {
     return "";
   }
   return JSON.stringify([
-    normalizedText,
+    text,
+    languageHint,
     currentConfig.sourceLang || "auto",
     currentConfig.targetLang || "en",
     currentConfig.provider || "",
@@ -729,7 +743,7 @@ function enqueueAutoTranslation(el) {
   if (!isAutoTranslationEnabledForElement(el) || !isCanonicalInlineTarget(el)) return;
   const controls = getInlineControls(el);
   if (!controls) return;
-  const signature = getAutoTranslationSignature(el);
+  const signature = getAutoTranslationSignature(el, controls);
   if (!signature || controls.completedSignature === signature) return;
   const generation = autoTranslationGeneration;
   const pending = autoTranslationPending.get(el);
@@ -754,14 +768,8 @@ function pumpAutoTranslationQueue() {
       continue;
     }
 
-    const signature = getAutoTranslationSignature(task.el);
-    if (signature !== task.signature) {
-      autoTranslationPending.delete(task.el);
-      continue;
-    }
-
     const controls = getInlineControls(task.el);
-    if (!controls) {
+    if (!controls || getAutoTranslationSignature(task.el, controls) !== task.signature) {
       autoTranslationPending.delete(task.el);
       continue;
     }
@@ -858,7 +866,9 @@ function enhanceInlineText(el, force = false) {
 
   const text = getInlineText(el);
   const languageHint = getLanguageHint(el);
-  if (!force && getInlineControls(el, container)?.text === text) {
+  const existing = getInlineControls(el, container);
+  if (!force && matchesInlineSource(existing, text, languageHint)) {
+    placeInlineControls(el, container, existing);
     return;
   }
 
@@ -867,8 +877,8 @@ function enhanceInlineText(el, force = false) {
   // even when it uses the same script as the target language.
   if (text && globalThis.AITranslateLanguage && chrome.i18n?.detectLanguage) {
     const detection = inlineLanguageDetection.get(el);
-    if (detection?.text !== text) {
-      const pending = { text, language: null, pending: true };
+    if (!matchesInlineSource(detection, text, languageHint)) {
+      const pending = { text, languageHint, language: null, pending: true };
       inlineLanguageDetection.set(el, pending);
       clearInlineControls(el);
       observeAutoTranslationTarget(el, false);
@@ -876,14 +886,14 @@ function enhanceInlineText(el, force = false) {
         if (inlineLanguageDetection.get(el) !== pending) return;
         pending.language = language;
         pending.pending = false;
-        if (isCanonicalInlineTarget(el) && getInlineText(el) === text) enhanceInlineText(el);
+        if (isCanonicalInlineTarget(el)) enhanceInlineText(el);
       });
       return;
     }
     if (detection.pending) return;
   }
 
-  const shouldTranslate = shouldShowButton(text, currentConfig.targetLang, el);
+  const shouldTranslate = shouldShowButton(text, currentConfig.targetLang, el, languageHint);
   const showButton = buttonEnabled && shouldTranslate;
   const shouldAutoTranslate = autoEnabled && shouldTranslate;
   observeAutoTranslationTarget(el, shouldAutoTranslate);
@@ -895,7 +905,7 @@ function enhanceInlineText(el, force = false) {
 
   const btn = showButton ? createTranslateButton() : null;
   const result = createResultContainer();
-  const controls = { text, btn, result };
+  const controls = { text, languageHint, btn, result };
   const strings = getLocaleStrings(currentConfig.uiLang || currentConfig.targetLang);
   if (btn) {
     btn.textContent = strings.buttonIdle;
@@ -910,12 +920,15 @@ function enhanceInlineText(el, force = false) {
       entry.pending.then(ready, ready);
     }
     btn.addEventListener("click", () => {
-      if (btn.disabled || !isCanonicalInlineTarget(el) || getInlineControls(el) !== controls) return;
+      if (btn.disabled || !isCanonicalInlineTarget(el) || getInlineControls(el) !== controls
+          || !matchesInlineSource(controls, getInlineText(el), getLanguageHint(el))) return;
       startInlineTranslation(el, btn, result, strings, { manual: true, preparation, languageHint });
     });
   }
-  insertInlineControls(el, container, ...(btn ? [btn, result] : [result]));
+  placeInlineControls(el, container, controls);
   inlineControls.set(el, controls);
+  if (btn) inlineControlOwners.set(btn, el);
+  inlineControlOwners.set(result, el);
   if (shouldAutoTranslate && autoTranslationVisibleTargets.has(el)) {
     enqueueAutoTranslation(el);
   }
@@ -989,10 +1002,28 @@ function handleInlineMutations(mutations) {
         && !inlineControls.has(mutation.target) && !mutation.target.matches(X_ARTICLE_TEXT_SELECTOR)) {
       return;
     }
-    addInlineTarget(targets, mutation.target);
+    // An ancestor can change which nested post is canonical or what language it inherits.
+    if (mutation.type === "attributes"
+        && (mutation.attributeName === "data-testid" || mutation.attributeName === "lang")
+        && mutation.target !== document.documentElement && mutation.target !== document.body) {
+      collectInlineTargets(targets, mutation.target);
+    } else {
+      addInlineTarget(targets, mutation.target);
+    }
     if (mutation.type === "childList") {
+      if (isXInlinePage) {
+        const previous = mutation.previousSibling;
+        const adjacent = previous?.nodeType === 1 ? previous : previous?.previousElementSibling;
+        const owner = inlineControlOwners.get(adjacent);
+        if (owner) targets.add(owner);
+        else addInlineTarget(targets, adjacent);
+      }
       mutation.addedNodes.forEach((node) => collectInlineTargets(targets, node));
-      mutation.removedNodes.forEach((node) => collectInlineTargets(targets, node));
+      mutation.removedNodes.forEach((node) => {
+        const owner = inlineControlOwners.get(node);
+        if (owner) targets.add(owner);
+        collectInlineTargets(targets, node);
+      });
     }
   });
   if (!targets.size) return;

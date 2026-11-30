@@ -205,6 +205,10 @@ function manualTranslationHarness(config = {}, { strictGesture = false, availabi
     return {
       nodeType: 1, style: {}, dataset: {}, children: [], events: {},
       get isConnected() { return this.parentElement?.isConnected ?? false; },
+      get nextElementSibling() {
+        const siblings = this.parentElement?.children;
+        return siblings?.[siblings.indexOf(this) + 1] ?? null;
+      },
       classList: {
         add(name) { classes.add(name); }, remove(name) { classes.delete(name); },
         contains(name) { return classes.has(name); }
@@ -213,6 +217,7 @@ function manualTranslationHarness(config = {}, { strictGesture = false, availabi
       appendChild(node) { this.children.push(node); node.parentElement = this; },
       after(...nodes) {
         const parent = this.parentElement;
+        nodes.forEach(node => node.remove());
         parent.children.splice(parent.children.indexOf(this) + 1, 0, ...nodes);
         nodes.forEach(node => { node.parentElement = parent; });
       },
@@ -415,6 +420,83 @@ test("X recognizes and clears a post when its text class changes in place", () =
   h.mutate(mutation);
   assert.equal(button.isConnected, false);
   assert.equal(h.container.querySelector(".ai-translate-result"), null);
+  assert.equal(h.observed.has(h.tweet), false);
+});
+
+test("X recanonicalizes nested posts when an existing wrapper gains or loses tweetText", () => {
+  let fallback;
+  const h = manualTranslationHarness({ provider: "googletranslate", enableXAutoTranslation: true }, {
+    setup({ tweet, post }) {
+      fallback = post(currentPostSelector, "内側の文章");
+      tweet.appendChild(fallback);
+    }
+  });
+  const mutation = { type: "attributes", attributeName: "data-testid", target: h.tweet };
+  const legacyButton = h.container.querySelector(".ai-translate-btn");
+  assert.ok(legacyButton);
+  h.tweet.postSelector = "";
+  h.mutate(mutation);
+  assert.deepEqual([...h.observed], [fallback]);
+  assert.equal(legacyButton.isConnected, false);
+  const fallbackButton = h.tweet.querySelector(".ai-translate-btn");
+  assert.ok(fallbackButton);
+  h.click(fallbackButton);
+  assert.equal(h.requests.find(entry => entry.action === "translateStream")?.text, "内側の文章");
+
+  h.tweet.postSelector = legacyPostSelector;
+  h.mutate(mutation);
+  assert.deepEqual([...h.observed], [h.tweet]);
+  assert.equal(fallbackButton.isConnected, false);
+  assert.equal(h.tweet.querySelector(".ai-translate-btn"), null);
+  assert.equal(h.container.querySelectorAll(".ai-translate-btn").length, 1);
+});
+
+test("X repositions both translations after sibling sources are reordered", () => {
+  let second;
+  const h = manualTranslationHarness({ provider: "googletranslate" }, {
+    postSelector: currentPostSelector,
+    setup({ tweet, post }) {
+      second = post(currentPostSelector, "別の文章");
+      tweet.after(second);
+    }
+  });
+  const [firstButton, secondButton] = h.container.querySelectorAll(".ai-translate-btn");
+  const [firstResult, secondResult] = h.container.querySelectorAll(".ai-translate-result");
+  h.click(firstButton);
+  second.after(h.tweet);
+  h.mutate(
+    { type: "childList", target: h.container, addedNodes: [], removedNodes: [h.tweet] },
+    { type: "childList", target: h.container, previousSibling: second, addedNodes: [h.tweet], removedNodes: [] }
+  );
+  assert.deepEqual(h.container.children, [
+    second, secondButton, secondResult, h.tweet, firstButton, firstResult, h.media
+  ]);
+  h.finish(h.requests.find(entry => entry.action === "translateStream"), "First translation");
+  assert.equal(firstResult.textContent, "First translation");
+});
+
+test("X detects a changed language hint even when the text stays the same", async () => {
+  const h = manualTranslationHarness({ provider: "googletranslate", targetLang: "ja", enableXAutoTranslation: true }, {
+    postSelector: currentPostSelector,
+    tweetText: "街頭写真",
+    detect: async () => ({ isReliable: true, languages: [{ language: "ja", percentage: 99 }] })
+  });
+  const mutation = { type: "attributes", attributeName: "lang", target: h.tweet };
+  await settleTranslation();
+  assert.equal(h.container.querySelector(".ai-translate-btn"), null);
+
+  h.tweet.lang = "zh";
+  h.mutate(mutation);
+  await settleTranslation();
+  const button = h.container.querySelector(".ai-translate-btn");
+  assert.ok(button);
+  h.makeVisible();
+  assert.ok(h.requests.some(entry => entry.action === "translateStream"));
+
+  h.tweet.lang = "ja";
+  h.mutate(mutation);
+  await settleTranslation();
+  assert.equal(button.isConnected, false);
   assert.equal(h.observed.has(h.tweet), false);
 });
 
