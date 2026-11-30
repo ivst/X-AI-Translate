@@ -6,7 +6,8 @@ import { test } from "node:test";
 const source = await readFile(new URL("../content.js", import.meta.url), "utf8");
 const languageSource = await readFile(new URL("../language-tools.js", import.meta.url), "utf8");
 const legacyPostSelector = '[data-testid="tweetText"]';
-const currentPostSelector = 'article div[lang][dir="auto"].whitespace-pre-wrap';
+const currentPostSelector = "article div[lang][dir].whitespace-pre-wrap";
+const youtubeCommentSelector = "ytd-comment-view-model #content-text";
 const includesSelector = (list, selector) => list.split(", ").includes(selector);
 
 test("content scripts use the settings message channel and ignore stale responses", () => {
@@ -186,7 +187,7 @@ test("same-script foreign language detection controls inline buttons and waits f
   assert.ok(container.querySelector(".ai-translate-btn"), "German text is offered for translation into English");
 });
 
-function manualTranslationHarness(config = {}, { strictGesture = false, availability = async () => "downloadable", tweetText = "こんにちは世界", tweetInnerText = tweetText, tweetLang = "ja", detect, postSelector = legacyPostSelector, setup } = {}) {
+function manualTranslationHarness(config = {}, { strictGesture = false, availability = async () => "downloadable", tweetText = "こんにちは世界", tweetInnerText = tweetText, tweetLang = "ja", detect, postSelector = legacyPostSelector, hostname = "x.com", setup } = {}) {
   const requests = [];
   const timers = new Map();
   const documentEvents = {};
@@ -207,7 +208,11 @@ function manualTranslationHarness(config = {}, { strictGesture = false, availabi
       get isConnected() { return this.parentElement?.isConnected ?? false; },
       get nextElementSibling() {
         const siblings = this.parentElement?.children;
-        return siblings?.[siblings.indexOf(this) + 1] ?? null;
+        return siblings?.slice(siblings.indexOf(this) + 1).find(node => node.nodeType === 1) ?? null;
+      },
+      get previousElementSibling() {
+        const siblings = this.parentElement?.children;
+        return siblings?.slice(0, siblings.indexOf(this)).findLast(node => node.nodeType === 1) ?? null;
       },
       classList: {
         add(name) { classes.add(name); }, remove(name) { classes.delete(name); },
@@ -225,7 +230,8 @@ function manualTranslationHarness(config = {}, { strictGesture = false, availabi
       remove() { this.parentElement?.removeChild(this); },
       matches(selector) {
         return (this.postSelector && includesSelector(selector, this.postSelector)
-          && (this.postSelector !== currentPostSelector || this.classList.contains("whitespace-pre-wrap")))
+          && (this.postSelector !== currentPostSelector
+            || (this.lang && this.dir != null && this.classList.contains("whitespace-pre-wrap"))))
           || (selector === "[lang]" && Boolean(this.lang))
           || (selector === "[data-ai-translate]" && Boolean(this.dataset.aiTranslate))
           || `.${this.className}` === selector;
@@ -247,7 +253,7 @@ function manualTranslationHarness(config = {}, { strictGesture = false, availabi
   body.appendChild(container);
   const post = (selector, text, innerText = text, lang = "ja") => {
     const node = Object.assign(element(), {
-      postSelector: selector, textContent: text, innerText, lang,
+      postSelector: selector, textContent: text, innerText, lang, dir: "auto",
       getAttribute(name) { return name === "lang" ? this.lang || null : null; }
     });
     if (selector === currentPostSelector) node.classList.add("whitespace-pre-wrap");
@@ -257,7 +263,7 @@ function manualTranslationHarness(config = {}, { strictGesture = false, availabi
   const media = element();
   container.appendChild(tweet);
   if (postSelector === currentPostSelector) container.appendChild(media);
-  setup?.({ container, tweet, post });
+  setup?.({ body, container, tweet, post });
   const context = vm.createContext({
     chrome: { ...(detect ? { i18n: { detectLanguage: detect } } : {}), runtime: {
       id: "extension", lastError: null, onMessage: { addListener(listener) { documentEvents.runtimeMessage = listener; } },
@@ -288,7 +294,7 @@ function manualTranslationHarness(config = {}, { strictGesture = false, availabi
       }
     },
     window: {
-      location: { hostname: "x.com" }, innerWidth: 1000, addEventListener() {},
+      location: { hostname }, innerWidth: 1000, addEventListener() {},
       getSelection: () => ({
         toString: () => tweet.textContent, rangeCount: 1,
         getRangeAt: () => ({ getClientRects: () => [{ width: 100, right: 200, top: 100 }] })
@@ -372,6 +378,55 @@ test("X posts without tweetText place manual and automatic translation before me
   assert.ok(autoResult);
   assert.deepEqual(auto.container.children, [auto.tweet, autoResult, auto.media]);
   assert.equal(auto.requests.find(entry => entry.action === "translateStream")?.text, "こんにちは世界");
+});
+
+test("X recognizes single-line posts with an explicit text direction", () => {
+  for (const [dir, text, lang] of [
+    ["ltr", "こんにちは世界", "ja"],
+    ["rtl", "مرحبًا بالعالم", "ar"]
+  ]) {
+    const h = manualTranslationHarness({ provider: "googletranslate" }, {
+      postSelector: currentPostSelector, tweetText: text, tweetLang: lang,
+      setup({ tweet }) { tweet.dir = dir; }
+    });
+    const button = h.container.querySelector(".ai-translate-btn");
+    assert.ok(button, `expected a button for dir=${dir}`);
+    h.click(button);
+    assert.equal(h.requests.find(entry => entry.action === "translateStream")?.text, text);
+  }
+});
+
+test("YouTube uses the comment content container for manual and automatic translation", () => {
+  const h = manualTranslationHarness({ provider: "googletranslate", enableYoutubeAutoTranslation: true }, {
+    hostname: "www.youtube.com", postSelector: youtubeCommentSelector,
+    setup({ body, container, tweet, post }) {
+      body.postSelector = "ytd-comment-view-model";
+      container.postSelector = "#content";
+      const wrapper = post("", "");
+      tweet.remove();
+      wrapper.appendChild(tweet);
+      container.appendChild(wrapper);
+    }
+  });
+  const button = h.container.querySelector(".ai-translate-btn");
+  const result = h.container.querySelector(".ai-translate-result");
+  assert.ok(button && result);
+  assert.equal(button.parentElement, h.container);
+  assert.equal(result.parentElement, h.container);
+  const requests = () => h.requests.filter(entry => entry.action === "translateStream");
+  h.click(button);
+  assert.equal(requests()[0]?.text, h.tweet.innerText);
+  h.finish(requests()[0], "Manual translation");
+  assert.equal(result.textContent, "Manual translation");
+
+  h.applyConfig({ enableYoutubeInlineTranslation: false });
+  assert.equal(button.isConnected, false);
+  const autoResult = h.container.querySelector(".ai-translate-result");
+  assert.equal(autoResult.parentElement, h.container);
+  h.makeVisible();
+  assert.equal(requests()[1]?.text, h.tweet.innerText);
+  h.finish(requests()[1], "Automatic translation");
+  assert.equal(autoResult.textContent, "Automatic translation");
 });
 
 test("X scans prefer the legacy text when either layout wraps the other", () => {
@@ -473,6 +528,24 @@ test("X repositions both translations after sibling sources are reordered", () =
   ]);
   h.finish(h.requests.find(entry => entry.action === "translateStream"), "First translation");
   assert.equal(firstResult.textContent, "First translation");
+});
+
+test("X repairs placement when a Text node precedes an inserted attachment", () => {
+  const h = manualTranslationHarness({ provider: "googletranslate" }, {
+    postSelector: currentPostSelector
+  });
+  const button = h.container.querySelector(".ai-translate-btn");
+  const result = h.container.querySelector(".ai-translate-result");
+  const whitespace = Object.assign(h.post("", "\n"), { nodeType: 3 });
+  const attachment = h.post("", "");
+  h.tweet.after(whitespace, attachment);
+  h.mutate({
+    type: "childList", target: h.container, previousSibling: whitespace,
+    addedNodes: [attachment], removedNodes: []
+  });
+  assert.equal(h.tweet.nextElementSibling, button);
+  assert.equal(button.nextElementSibling, result);
+  assert.equal(result.nextElementSibling, attachment);
 });
 
 test("X detects a changed language hint even when the text stays the same", async () => {

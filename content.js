@@ -6,7 +6,7 @@ if (window.__aiTranslateContentLoaded) {
 window.__aiTranslateContentLoaded = true;
 
 // X's current layout puts lang on the original post text.
-const X_ARTICLE_TEXT_SELECTOR = 'article div[lang][dir="auto"].whitespace-pre-wrap';
+const X_ARTICLE_TEXT_SELECTOR = "article div[lang][dir].whitespace-pre-wrap";
 const X_LEGACY_TEXT_SELECTOR = '[data-testid="tweetText"]';
 const X_POST_TEXT_SELECTOR = `${X_LEGACY_TEXT_SELECTOR}, ${X_ARTICLE_TEXT_SELECTOR}`;
 const YOUTUBE_COMMENT_TEXT_SELECTOR = [
