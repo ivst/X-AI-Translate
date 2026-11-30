@@ -12,6 +12,7 @@ const currentPostSelector = `${articlePostCandidate}.whitespace-pre-wrap`;
 const youtubeCommentSelector = "ytd-comment-view-model #content-text";
 const inlineButtonSelector = 'button.ai-translate-btn[data-ai-translate="button"]';
 const inlineResultSelector = 'div.ai-translate-result[data-ai-translate="result"]';
+const currentControlAttribute = "data-ai-translate-inline-current";
 const includesSelector = (list, selector) => list.split(", ").includes(selector);
 
 test("content scripts use the settings message channel and ignore stale responses", () => {
@@ -32,7 +33,7 @@ test("content scripts use the settings message channel and ignore stale response
     chrome,
     window: { location: { hostname: "x.com" }, addEventListener() {} },
     document: {
-      documentElement: {},
+      documentElement: { setAttribute() {} },
       addEventListener() {},
       querySelectorAll(selector) {
         if (!includesSelector(selector, inlineButtonSelector)) scans++;
@@ -95,6 +96,7 @@ test("completed auto-translations are requested again after inline settings rebu
         contains(name) { return classes.has(name); }
       },
       addEventListener() {},
+      setAttribute() {},
       remove() { children.splice(children.indexOf(node), 1); }
     };
     return node;
@@ -113,7 +115,7 @@ test("completed auto-translations are requested again after inline settings rebu
       }
     },
     document: {
-      documentElement: {}, addEventListener() {}, createElement,
+      documentElement: { setAttribute() {} }, addEventListener() {}, createElement,
       querySelectorAll(selector) { return includesSelector(selector, legacyPostSelector) ? [tweet] : []; }
     },
     MutationObserver: class { observe() {} disconnect() {} },
@@ -171,7 +173,7 @@ test("same-script foreign language detection controls inline buttons and waits f
   function createElement() {
     const node = {
       style: {}, dataset: {}, isConnected: true, classList: { add() {}, remove() {}, contains() { return false; } },
-      addEventListener() {}, remove() { children.splice(children.indexOf(node), 1); }
+      addEventListener() {}, setAttribute() {}, remove() { children.splice(children.indexOf(node), 1); }
     };
     return node;
   }
@@ -185,7 +187,7 @@ test("same-script foreign language detection controls inline buttons and waits f
     },
     window: { location: { hostname: "x.com" }, addEventListener() {} },
     document: {
-      documentElement: {}, addEventListener() {}, createElement,
+      documentElement: { setAttribute() {} }, addEventListener() {}, createElement,
       querySelectorAll(selector) { return includesSelector(selector, legacyPostSelector) ? [tweet] : []; }
     },
     MutationObserver: class { observe() {} disconnect() {} },
@@ -216,6 +218,7 @@ function manualTranslationHarness(config = {}, { strictGesture = false, availabi
   };
   function element() {
     const classes = new Set();
+    const attributes = new Map();
     return {
       nodeType: 1, style: {}, dataset: {}, children: [], events: {},
       get isConnected() { return this.parentElement?.isConnected ?? false; },
@@ -232,6 +235,9 @@ function manualTranslationHarness(config = {}, { strictGesture = false, availabi
         contains(name) { return classes.has(name); }
       },
       addEventListener(name, listener) { this.events[name] = listener; },
+      setAttribute(name, value) { attributes.set(name, value); },
+      removeAttribute(name) { attributes.delete(name); },
+      hasAttribute(name) { return attributes.has(name); },
       appendChild(node) { this.children.push(node); node.parentElement = this; },
       after(...nodes) {
         const parent = this.parentElement;
@@ -329,7 +335,7 @@ function manualTranslationHarness(config = {}, { strictGesture = false, availabi
       }
     },
     document: {
-      body, documentElement: {}, createElement: element, getElementById: () => null,
+      body, documentElement: element(), createElement: element, getElementById: () => null,
       addEventListener(name, callback) { documentEvents[name] = callback; },
       querySelectorAll(selector) { return body.querySelectorAll(selector); }
     },
@@ -380,7 +386,7 @@ function manualTranslationHarness(config = {}, { strictGesture = false, availabi
 }
 const settleTranslation = () => new Promise(resolve => setImmediate(resolve));
 
-test("a new content context replaces stale controls left by an earlier instance", () => {
+test("a new content context retires old controls without prompting their observer to restore them", () => {
   let staleButton;
   let staleResult;
   const h = manualTranslationHarness({ provider: "googletranslate" }, {
@@ -389,22 +395,46 @@ test("a new content context replaces stale controls left by an earlier instance"
       staleButton = post("", "Текст");
       staleButton.className = "ai-translate-btn";
       staleButton.dataset.aiTranslate = "button";
+      staleButton.setAttribute(currentControlAttribute, "");
       staleResult = post("", "Старый перевод");
       staleResult.className = "ai-translate-result";
       staleResult.dataset.aiTranslate = "result";
+      staleResult.setAttribute(currentControlAttribute, "");
       tweet.after(staleButton, staleResult);
     }
   });
-  assert.equal(staleButton.isConnected, false);
-  assert.equal(staleResult.isConnected, false);
-  const buttons = h.container.querySelectorAll(".ai-translate-btn");
-  const results = h.container.querySelectorAll(".ai-translate-result");
-  assert.equal(buttons.length, 1);
-  assert.equal(results.length, 1);
-  h.click(buttons[0]);
+  assert.equal(h.context.document.documentElement.hasAttribute("data-ai-translate-inline-managed"), true);
+  assert.equal(staleButton.hasAttribute(currentControlAttribute), false);
+  assert.equal(staleResult.hasAttribute(currentControlAttribute), false);
+  const button = staleResult.nextElementSibling;
+  const result = button.nextElementSibling;
+  assert.equal(button.hasAttribute(currentControlAttribute), true);
+  assert.equal(result.hasAttribute(currentControlAttribute), true);
+  assert.deepEqual(h.container.children, [h.tweet, staleButton, staleResult, button, result, h.media]);
+  h.click(button);
   h.finish(h.requests.find(entry => entry.action === "translateStream"), "Current translation");
-  assert.equal(results[0].textContent, "Current translation");
-  assert.equal(h.container.querySelectorAll(".ai-translate-btn").length, 1);
+  assert.equal(result.textContent, "Current translation");
+  assert.equal(staleResult.textContent, "Старый перевод");
+});
+
+test("older controls inserted after startup do not cause the current controls to move ahead of them", () => {
+  const h = manualTranslationHarness({ provider: "googletranslate" }, { postSelector: currentPostSelector });
+  const button = h.tweet.nextElementSibling;
+  const result = button.nextElementSibling;
+  const oldButton = h.post("", "Текст");
+  oldButton.className = "ai-translate-btn";
+  oldButton.dataset.aiTranslate = "button";
+  const oldResult = h.post("", "Старый перевод");
+  oldResult.className = "ai-translate-result";
+  oldResult.dataset.aiTranslate = "result";
+  h.tweet.after(oldButton, oldResult);
+  h.mutate({
+    type: "childList", target: h.container, previousSibling: h.tweet,
+    addedNodes: [oldButton, oldResult], removedNodes: []
+  });
+  assert.deepEqual(h.container.children, [h.tweet, oldButton, oldResult, button, result, h.media]);
+  assert.equal(oldButton.hasAttribute(currentControlAttribute), false);
+  assert.equal(oldResult.hasAttribute(currentControlAttribute), false);
 });
 
 test("an invalidated content context no longer adds inline translation controls", () => {

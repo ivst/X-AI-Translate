@@ -24,6 +24,7 @@ const INLINE_TRANSLATION_HOST_MATCHERS = [
 const TRANSLATE_BTN_CLASS = "ai-translate-btn";
 const TRANSLATE_RESULT_CLASS = "ai-translate-result";
 const INLINE_CONTROL_SELECTOR = `button.${TRANSLATE_BTN_CLASS}[data-ai-translate="button"], div.${TRANSLATE_RESULT_CLASS}[data-ai-translate="result"]`;
+const INLINE_CURRENT_CONTROL_ATTRIBUTE = "data-ai-translate-inline-current";
 const TRANSLATE_LOADING_CLASS = "ai-translate-loading";
 const SEND_MESSAGE_RETRY_DELAY_MS = 180;
 const SEND_MESSAGE_MAX_RETRIES = 1; // 1 retry after the initial attempt (2 attempts total)
@@ -560,11 +561,22 @@ function getInlineContainer(el) {
   return el.parentElement;
 }
 
+function skipPreviousInlineControls(node) {
+  let next = node.nextElementSibling;
+  // Older observers can still expect their own controls immediately after the post.
+  while (next?.matches(INLINE_CONTROL_SELECTOR) && !inlineControlOwners.has(next)) {
+    node = next;
+    next = node.nextElementSibling;
+  }
+  return node;
+}
+
 function placeInlineControls(el, container, { btn, result }) {
   const nodes = btn ? [btn, result] : [result];
   if (isXInlinePage && el.closest(X_ARTICLE_TEXT_SELECTOR) === el) {
-    if (el.nextElementSibling !== nodes[0] || (btn && btn.nextElementSibling !== result)) {
-      el.after(...nodes);
+    const anchor = skipPreviousInlineControls(el);
+    if (anchor.nextElementSibling !== nodes[0] || (btn && skipPreviousInlineControls(btn).nextElementSibling !== result)) {
+      anchor.after(...nodes);
     }
   } else if (result.parentElement !== container) {
     nodes.forEach((node) => container.appendChild(node));
@@ -934,10 +946,12 @@ function enhanceInlineText(el, force = false) {
       startInlineTranslation(el, btn, result, strings, { manual: true, preparation, languageHint });
     });
   }
-  placeInlineControls(el, container, controls);
+  for (const node of btn ? [btn, result] : [result]) {
+    node.setAttribute(INLINE_CURRENT_CONTROL_ATTRIBUTE, "");
+    inlineControlOwners.set(node, el);
+  }
   inlineControls.set(el, controls);
-  if (btn) inlineControlOwners.set(btn, el);
-  inlineControlOwners.set(result, el);
+  placeInlineControls(el, container, controls);
   if (shouldAutoTranslate && autoTranslationVisibleTargets.has(el)) {
     enqueueAutoTranslation(el);
   }
@@ -1260,8 +1274,11 @@ function refreshContentConfig(endpointChanged = false) {
     ].some((key) => previous[key] !== currentConfig[key]);
     const forceInlineRefresh = !contentConfigLoaded || endpointRefreshPending;
     if (shouldRunInlineTranslation && !contentConfigLoaded) {
-      // A previous extension context can leave controls in the live document.
-      document.querySelectorAll(INLINE_CONTROL_SELECTOR).forEach((node) => node.remove());
+      // Retire earlier controls without removing nodes their observers still own.
+      for (const node of document.querySelectorAll(INLINE_CONTROL_SELECTOR)) {
+        node.removeAttribute(INLINE_CURRENT_CONTROL_ATTRIBUTE);
+      }
+      document.documentElement.setAttribute("data-ai-translate-inline-managed", "");
     }
     contentConfigLoaded = true;
     endpointRefreshPending = false;
