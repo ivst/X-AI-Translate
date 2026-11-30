@@ -204,6 +204,15 @@ function manualTranslationHarness(config = {}, { strictGesture = false, availabi
       },
       addEventListener(name, listener) { this.events[name] = listener; },
       appendChild(node) { this.children.push(node); node.parentElement = this; },
+      get nextElementSibling() {
+        const siblings = this.parentElement.children;
+        return siblings[siblings.indexOf(this) + 1] ?? null;
+      },
+      after(...nodes) {
+        const parent = this.parentElement;
+        parent.children.splice(parent.children.indexOf(this) + 1, 0, ...nodes);
+        nodes.forEach(node => { node.parentElement = parent; });
+      },
       removeChild(node) { this.children.splice(this.children.indexOf(node), 1); node.parentElement = null; },
       remove() { this.parentElement?.removeChild(this); },
       querySelectorAll(selector) {
@@ -215,7 +224,7 @@ function manualTranslationHarness(config = {}, { strictGesture = false, availabi
   }
   const container = element();
   const body = element();
-  const tweet = {
+  const tweet = Object.assign(element(), {
     textContent: tweetText, innerText: tweetInnerText, isConnected: true, parentElement: container,
     closest(selector) {
       if (includesSelector(selector, postSelector)) return this;
@@ -223,7 +232,10 @@ function manualTranslationHarness(config = {}, { strictGesture = false, availabi
       return null;
     },
     getAttribute(name) { return name === "lang" && tweetLang ? tweetLang : null; }
-  };
+  });
+  const media = element();
+  container.appendChild(tweet);
+  if (postSelector === currentPostSelector) container.appendChild(media);
   const context = vm.createContext({
     chrome: { ...(detect ? { i18n: { detectLanguage: detect } } : {}), runtime: {
       id: "extension", lastError: null, onMessage: { addListener(listener) { documentEvents.runtimeMessage = listener; } },
@@ -288,7 +300,7 @@ function manualTranslationHarness(config = {}, { strictGesture = false, availabi
     return body.querySelector(".ai-translate-selection-btn");
   };
   return {
-    requests, translations, container, body, click, selection,
+    requests, translations, container, body, tweet, media, click, selection,
     receiveLocal: (message) => new Promise(resolve => documentEvents.runtimeMessage(message, { id: "extension" }, resolve)),
     context,
     makeVisible: () => intersection([{ target: tweet, isIntersecting: true }]),
@@ -297,11 +309,14 @@ function manualTranslationHarness(config = {}, { strictGesture = false, availabi
 }
 const settleTranslation = () => new Promise(resolve => setImmediate(resolve));
 
-test("X posts without tweetText use the X inline and automatic translation settings", () => {
+test("X posts without tweetText place manual and automatic translation before media", () => {
   const markup = { postSelector: currentPostSelector };
   const manual = manualTranslationHarness({ provider: "googletranslate" }, markup);
   const button = manual.container.querySelector(".ai-translate-btn");
   assert.ok(button);
+  const result = manual.container.querySelector(".ai-translate-result");
+  assert.ok(result);
+  assert.deepEqual(manual.container.children, [manual.tweet, button, result, manual.media]);
   manual.click(button);
   assert.equal(manual.requests.find(entry => entry.action === "translateStream")?.text, "こんにちは世界");
 
@@ -310,6 +325,9 @@ test("X posts without tweetText use the X inline and automatic translation setti
   }, markup);
   assert.equal(auto.container.querySelector(".ai-translate-btn"), null);
   auto.makeVisible();
+  const autoResult = auto.container.querySelector(".ai-translate-result");
+  assert.ok(autoResult);
+  assert.deepEqual(auto.container.children, [auto.tweet, autoResult, auto.media]);
   assert.equal(auto.requests.find(entry => entry.action === "translateStream")?.text, "こんにちは世界");
 });
 

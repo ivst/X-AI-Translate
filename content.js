@@ -5,11 +5,9 @@ if (window.__aiTranslateContentLoaded) {
 }
 window.__aiTranslateContentLoaded = true;
 
-const X_POST_TEXT_SELECTOR = [
-  '[data-testid="tweetText"]',
-  // X's current layout puts lang on the original post text.
-  'article div[lang][dir="auto"].whitespace-pre-wrap'
-].join(", ");
+// X's current layout puts lang on the original post text.
+const X_ARTICLE_TEXT_SELECTOR = 'article div[lang][dir="auto"].whitespace-pre-wrap';
+const X_POST_TEXT_SELECTOR = `[data-testid="tweetText"], ${X_ARTICLE_TEXT_SELECTOR}`;
 const YOUTUBE_COMMENT_TEXT_SELECTOR = [
   "ytd-comment-thread-renderer #content-text",
   "ytd-comment-view-model #content-text",
@@ -551,6 +549,16 @@ function getInlineContainer(el) {
   return el.parentElement;
 }
 
+function insertInlineControls(el, container, ...controls) {
+  if (isXInlinePage && el.closest(X_ARTICLE_TEXT_SELECTOR) === el) {
+    const button = el.nextElementSibling;
+    const anchor = button?.classList.contains(TRANSLATE_BTN_CLASS) ? button : el;
+    anchor.after(...controls);
+    return;
+  }
+  controls.forEach((control) => container.appendChild(control));
+}
+
 // Rendered text keeps the source's paragraph breaks (innerText turns <br> and
 // block boundaries into newlines). The built-in Translator truncates
 // multi-line input, so the translation path splits on those breaks.
@@ -764,7 +772,7 @@ function ensureInlineResult(el) {
   const existing = container.querySelector(`.${TRANSLATE_RESULT_CLASS}`);
   if (existing) return existing;
   const result = createResultContainer();
-  container.appendChild(result);
+  insertInlineControls(el, container, result);
   return result;
 }
 
@@ -917,10 +925,9 @@ function enhanceInlineText(el) {
       if (btn.disabled) return;
       startInlineTranslation(el, btn, result, strings, { manual: true, preparation, languageHint });
     });
-    container.appendChild(btn);
   }
   if (result) {
-    container.appendChild(result);
+    insertInlineControls(el, container, ...(btn ? [btn, result] : [result]));
   }
   if (shouldAutoTranslate && autoTranslationVisibleTargets.has(el)) {
     enqueueAutoTranslation(el);
