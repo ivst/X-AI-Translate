@@ -68,7 +68,7 @@ test("completed auto-translations are requested again after inline settings rebu
   let intersection;
   const children = [];
   const container = {
-    appendChild(node) { children.push(node); },
+    appendChild(node) { children.push(node); node.parentElement = this; },
     querySelectorAll(selector) {
       return children.filter((node) => selector === "[data-ai-translate]"
         ? node.dataset.aiTranslate : `.${node.className}` === selector);
@@ -82,7 +82,7 @@ test("completed auto-translations are requested again after inline settings rebu
   function createElement() {
     const classes = new Set();
     const node = {
-      style: {}, dataset: {}, classList: {
+      style: {}, dataset: {}, isConnected: true, classList: {
         add(name) { classes.add(name); }, remove(name) { classes.delete(name); },
         contains(name) { return classes.has(name); }
       },
@@ -146,7 +146,7 @@ test("same-script foreign language detection controls inline buttons and waits f
   const requests = [];
   let resolveDetection;
   const container = {
-    appendChild(node) { children.push(node); },
+    appendChild(node) { children.push(node); node.parentElement = this; },
     querySelectorAll(selector) {
       return children.filter((node) => selector === "[data-ai-translate]"
         ? node.dataset.aiTranslate : `.${node.className}` === selector);
@@ -159,7 +159,7 @@ test("same-script foreign language detection controls inline buttons and waits f
   };
   function createElement() {
     const node = {
-      style: {}, dataset: {}, classList: { add() {}, remove() {}, contains() { return false; } },
+      style: {}, dataset: {}, isConnected: true, classList: { add() {}, remove() {}, contains() { return false; } },
       addEventListener() {}, remove() { children.splice(children.indexOf(node), 1); }
     };
     return node;
@@ -186,7 +186,7 @@ test("same-script foreign language detection controls inline buttons and waits f
   assert.ok(container.querySelector(".ai-translate-btn"), "German text is offered for translation into English");
 });
 
-function manualTranslationHarness(config = {}, { strictGesture = false, availability = async () => "downloadable", tweetText = "こんにちは世界", tweetInnerText = tweetText, tweetLang = "ja", detect, postSelector = legacyPostSelector } = {}) {
+function manualTranslationHarness(config = {}, { strictGesture = false, availability = async () => "downloadable", tweetText = "こんにちは世界", tweetInnerText = tweetText, tweetLang = "ja", detect, postSelector = legacyPostSelector, setup } = {}) {
   const requests = [];
   const timers = new Map();
   const documentEvents = {};
@@ -194,20 +194,22 @@ function manualTranslationHarness(config = {}, { strictGesture = false, availabi
   const translations = [];
   let timerId = 0;
   let intersection;
+  let mutations;
+  const observed = new Set();
+  let currentConfig = {
+    provider: "chrome", sourceLang: "ja", targetLang: "en", selectionShortcut: true, ...config
+  };
   function element() {
     const classes = new Set();
     return {
-      style: {}, dataset: {}, children: [], events: {}, isConnected: true,
+      nodeType: 1, style: {}, dataset: {}, children: [], events: {},
+      get isConnected() { return this.parentElement?.isConnected ?? false; },
       classList: {
         add(name) { classes.add(name); }, remove(name) { classes.delete(name); },
         contains(name) { return classes.has(name); }
       },
       addEventListener(name, listener) { this.events[name] = listener; },
       appendChild(node) { this.children.push(node); node.parentElement = this; },
-      get nextElementSibling() {
-        const siblings = this.parentElement.children;
-        return siblings[siblings.indexOf(this) + 1] ?? null;
-      },
       after(...nodes) {
         const parent = this.parentElement;
         parent.children.splice(parent.children.indexOf(this) + 1, 0, ...nodes);
@@ -215,27 +217,36 @@ function manualTranslationHarness(config = {}, { strictGesture = false, availabi
       },
       removeChild(node) { this.children.splice(this.children.indexOf(node), 1); node.parentElement = null; },
       remove() { this.parentElement?.removeChild(this); },
+      matches(selector) {
+        return (this.postSelector && includesSelector(selector, this.postSelector))
+          || (selector === "[lang]" && Boolean(this.lang))
+          || (selector === "[data-ai-translate]" && Boolean(this.dataset.aiTranslate))
+          || `.${this.className}` === selector;
+      },
+      closest(selector) {
+        return this.matches(selector) ? this : this.parentElement?.closest(selector) ?? null;
+      },
       querySelectorAll(selector) {
-        return this.children.filter(node => selector === "[data-ai-translate]"
-          ? node.dataset.aiTranslate : `.${node.className}` === selector);
+        return this.children.flatMap(node => [
+          ...(node.matches(selector) ? [node] : []), ...node.querySelectorAll(selector)
+        ]);
       },
       querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
     };
   }
   const container = element();
   const body = element();
-  const tweet = Object.assign(element(), {
-    textContent: tweetText, innerText: tweetInnerText, isConnected: true, parentElement: container,
-    closest(selector) {
-      if (includesSelector(selector, postSelector)) return this;
-      if (selector === "[lang]" && tweetLang) return this;
-      return null;
-    },
-    getAttribute(name) { return name === "lang" && tweetLang ? tweetLang : null; }
+  Object.defineProperty(body, "isConnected", { value: true });
+  body.appendChild(container);
+  const post = (selector, text, innerText = text, lang = "ja") => Object.assign(element(), {
+    postSelector: selector, textContent: text, innerText, lang,
+    getAttribute(name) { return name === "lang" ? this.lang || null : null; }
   });
+  const tweet = post(postSelector, tweetText, tweetInnerText, tweetLang);
   const media = element();
   container.appendChild(tweet);
   if (postSelector === currentPostSelector) container.appendChild(media);
+  setup?.({ container, tweet, post });
   const context = vm.createContext({
     chrome: { ...(detect ? { i18n: { detectLanguage: detect } } : {}), runtime: {
       id: "extension", lastError: null, onMessage: { addListener(listener) { documentEvents.runtimeMessage = listener; } },
@@ -245,9 +256,7 @@ function manualTranslationHarness(config = {}, { strictGesture = false, availabi
         // Simulate losing the gesture on a cold worker round trip.
         if (message.action === "translateStream") activation.isActive = false;
         if (message.action !== "getContentConfig") callback?.({ ok: true });
-        else callback({ ok: true, config: {
-          provider: "chrome", sourceLang: "ja", targetLang: "en", selectionShortcut: true, ...config
-        } });
+        else callback({ ok: true, config: currentConfig });
       }
     } },
     navigator: { userActivation: activation },
@@ -275,15 +284,20 @@ function manualTranslationHarness(config = {}, { strictGesture = false, availabi
       }),
       IntersectionObserver: class {
         constructor(callback) { intersection = callback; }
-        observe() {} unobserve() {} disconnect() {}
+        observe(node) { observed.add(node); }
+        unobserve(node) { observed.delete(node); }
+        disconnect() { observed.clear(); }
       }
     },
     document: {
       body, documentElement: {}, createElement: element, getElementById: () => null,
       addEventListener(name, callback) { documentEvents[name] = callback; },
-      querySelectorAll(selector) { return includesSelector(selector, postSelector) ? [tweet] : []; }
+      querySelectorAll(selector) { return body.querySelectorAll(selector); }
     },
-    MutationObserver: class { observe() {} disconnect() {} },
+    MutationObserver: class {
+      constructor(callback) { mutations = callback; }
+      observe() {} disconnect() {}
+    },
     setTimeout(callback, delay) { timers.set(++timerId, { callback, delay }); return timerId; },
     clearTimeout(id) { timers.delete(id); }
   });
@@ -300,10 +314,26 @@ function manualTranslationHarness(config = {}, { strictGesture = false, availabi
     return body.querySelector(".ai-translate-selection-btn");
   };
   return {
-    requests, translations, container, body, tweet, media, click, selection,
+    requests, translations, container, body, tweet, media, click, selection, post, observed,
     receiveLocal: (message) => new Promise(resolve => documentEvents.runtimeMessage(message, { id: "extension" }, resolve)),
     context,
-    makeVisible: () => intersection([{ target: tweet, isIntersecting: true }]),
+    makeVisible: (target = tweet) => intersection([{ target, isIntersecting: true }]),
+    mutate: (...records) => {
+      mutations(records);
+      const scheduled = [...timers].find(([, timer]) => timer.delay === 50);
+      if (scheduled) {
+        const [id, timer] = scheduled;
+        timers.delete(id);
+        timer.callback();
+      }
+    },
+    applyConfig: (patch) => {
+      currentConfig = { ...currentConfig, ...patch };
+      documentEvents.runtimeMessage({ action: "contentConfigChanged" }, { id: "extension" });
+    },
+    finish: (request, text) => documentEvents.runtimeMessage({
+      action: "streamUpdate", target: "inline", requestId: request.requestId, text, done: true
+    }, { id: "extension" }),
     expire: () => [...timers.values()].find(timer => timer.delay === 45000).callback()
   };
 }
@@ -329,6 +359,65 @@ test("X posts without tweetText place manual and automatic translation before me
   assert.ok(autoResult);
   assert.deepEqual(auto.container.children, [auto.tweet, autoResult, auto.media]);
   assert.equal(auto.requests.find(entry => entry.action === "translateStream")?.text, "こんにちは世界");
+});
+
+test("X scans prefer the legacy text when either layout wraps the other", () => {
+  const config = { provider: "googletranslate", enableXAutoTranslation: true };
+  const nested = manualTranslationHarness(config, {
+    setup({ tweet, post }) { tweet.appendChild(post(currentPostSelector, "内側の文章")); }
+  });
+  assert.deepEqual([...nested.observed], [nested.tweet]);
+  assert.equal(nested.container.querySelectorAll(".ai-translate-btn").length, 1);
+  assert.equal(nested.tweet.querySelector(".ai-translate-btn"), null);
+
+  const initial = manualTranslationHarness(config, { postSelector: currentPostSelector });
+  const oldButton = initial.container.querySelector(".ai-translate-btn");
+  const legacy = initial.post(legacyPostSelector, "移された文章");
+  initial.tweet.appendChild(legacy);
+  initial.mutate({ type: "childList", target: initial.tweet, addedNodes: [legacy], removedNodes: [] });
+  assert.equal(oldButton.isConnected, false);
+  assert.deepEqual([...initial.observed], [legacy]);
+  assert.equal(initial.container.querySelectorAll(".ai-translate-btn").length, 1);
+  initial.click(initial.tweet.querySelector(".ai-translate-btn"));
+  assert.equal(initial.requests.find(entry => entry.action === "translateStream")?.text, "移された文章");
+
+  legacy.remove();
+  initial.mutate({ type: "childList", target: initial.tweet, addedNodes: [], removedNodes: [legacy] });
+  assert.deepEqual([...initial.observed], [initial.tweet]);
+  assert.ok(initial.container.querySelector(".ai-translate-btn"));
+  assert.equal(initial.tweet.querySelector(".ai-translate-btn"), null);
+});
+
+test("X siblings keep distinct manual and automatic results after a rescan", () => {
+  let second;
+  const h = manualTranslationHarness({ provider: "googletranslate", enableXAutoTranslation: true }, {
+    postSelector: currentPostSelector,
+    setup({ container, post }) {
+      second = post(currentPostSelector, "別の文章");
+      container.appendChild(second);
+    }
+  });
+  const requests = () => h.requests.filter(entry => entry.action === "translateStream");
+  const oldResults = h.container.querySelectorAll(".ai-translate-result");
+  const buttons = h.container.querySelectorAll(".ai-translate-btn");
+  assert.equal(buttons.length, 2);
+  buttons.forEach(h.click);
+  assert.deepEqual(requests().map(entry => entry.text), ["こんにちは世界", "別の文章"]);
+  h.finish(requests()[1], "Second manual");
+  h.finish(requests()[0], "First manual");
+  assert.deepEqual(oldResults.map(result => result.textContent), ["First manual", "Second manual"]);
+
+  h.applyConfig({ enableXInlineTranslation: false });
+  assert.equal(h.container.querySelectorAll(".ai-translate-btn").length, 0);
+  const newResults = h.container.querySelectorAll(".ai-translate-result");
+  assert.equal(newResults.length, 2);
+  assert.ok(oldResults.every(result => !result.isConnected));
+  h.makeVisible(second);
+  h.makeVisible(h.tweet);
+  assert.deepEqual(requests().slice(2).map(entry => entry.text), ["別の文章", "こんにちは世界"]);
+  h.finish(requests()[2], "Second auto");
+  h.finish(requests()[3], "First auto");
+  assert.deepEqual(newResults.map(result => result.textContent), ["First auto", "Second auto"]);
 });
 
 test("manual inline Chrome translation starts locally, reports progress and only saves the final result", async () => {

@@ -7,7 +7,8 @@ window.__aiTranslateContentLoaded = true;
 
 // X's current layout puts lang on the original post text.
 const X_ARTICLE_TEXT_SELECTOR = 'article div[lang][dir="auto"].whitespace-pre-wrap';
-const X_POST_TEXT_SELECTOR = `[data-testid="tweetText"], ${X_ARTICLE_TEXT_SELECTOR}`;
+const X_LEGACY_TEXT_SELECTOR = '[data-testid="tweetText"]';
+const X_POST_TEXT_SELECTOR = `${X_LEGACY_TEXT_SELECTOR}, ${X_ARTICLE_TEXT_SELECTOR}`;
 const YOUTUBE_COMMENT_TEXT_SELECTOR = [
   "ytd-comment-thread-renderer #content-text",
   "ytd-comment-view-model #content-text",
@@ -55,14 +56,13 @@ let selectionTimer = null;
 let isMouseSelecting = false;
 let streamSeq = 0;
 const inlineStreams = new Map();
-const inlineProcessedTexts = new WeakMap();
+const inlineControls = new WeakMap();
 const inlineLanguageDetection = new WeakMap();
 const INLINE_STREAM_TIMEOUT_MS = 45000;
 const AUTO_TRANSLATION_MAX_CONCURRENT = 2;
 const autoTranslationQueue = [];
 let autoTranslationVisibleTargets = new WeakSet();
 const autoTranslationPending = new WeakMap();
-let autoTranslationCompleted = new WeakMap();
 let autoTranslationObserver = null;
 let autoTranslationActive = 0;
 let autoTranslationGeneration = 0;
@@ -551,12 +551,36 @@ function getInlineContainer(el) {
 
 function insertInlineControls(el, container, ...controls) {
   if (isXInlinePage && el.closest(X_ARTICLE_TEXT_SELECTOR) === el) {
-    const button = el.nextElementSibling;
-    const anchor = button?.classList.contains(TRANSLATE_BTN_CLASS) ? button : el;
-    anchor.after(...controls);
+    el.after(...controls);
     return;
   }
   controls.forEach((control) => container.appendChild(control));
+}
+
+function getInlineControls(el, container = getInlineContainer(el)) {
+  const controls = inlineControls.get(el);
+  if (controls?.result.isConnected && controls.result.parentElement === container
+      && (!controls.btn || (controls.btn.isConnected && controls.btn.parentElement === container))) {
+    return controls;
+  }
+  return null;
+}
+
+function clearInlineControls(el) {
+  const controls = inlineControls.get(el);
+  inlineControls.delete(el);
+  autoTranslationPending.delete(el);
+  controls?.btn?.remove();
+  controls?.result.remove();
+}
+
+function isCanonicalInlineTarget(el) {
+  if (!el.isConnected || el.closest(INLINE_TRANSLATION_TEXT_SELECTOR) !== el) return false;
+  if (!isXInlinePage) return true;
+  const legacy = el.closest(X_LEGACY_TEXT_SELECTOR);
+  if (legacy) return legacy === el;
+  // Legacy and article markup can wrap one another during a layout rollout.
+  return !el.querySelector(X_LEGACY_TEXT_SELECTOR);
 }
 
 // Rendered text keeps the source's paragraph breaks (innerText turns <br> and
@@ -660,7 +684,7 @@ function ensureAutoTranslationObserver() {
         autoTranslationVisibleTargets.delete(el);
         return;
       }
-      if (!isAutoTranslationEnabledForElement(el) || !el.isConnected) {
+      if (!isAutoTranslationEnabledForElement(el) || !isCanonicalInlineTarget(el)) {
         return;
       }
       autoTranslationVisibleTargets.add(el);
@@ -682,9 +706,6 @@ function observeAutoTranslationTarget(el, shouldObserve) {
 function stopAutoTranslationObserver() {
   autoTranslationGeneration += 1;
   autoTranslationQueue.length = 0;
-  // A full rescan rebuilds result nodes; their old completion flags must not
-  // prevent the newly created nodes from being translated.
-  autoTranslationCompleted = new WeakMap();
   autoTranslationVisibleTargets = new WeakSet();
   if (autoTranslationObserver) {
     autoTranslationObserver.disconnect();
@@ -692,42 +713,42 @@ function stopAutoTranslationObserver() {
   }
 }
 
-function finalizeAutoTranslation(el, signature, generation, success) {
-  const pending = autoTranslationPending.get(el);
-  if (pending?.signature === signature && pending.generation === generation) {
+function finalizeAutoTranslation(task, controls, success) {
+  const { el, signature, generation } = task;
+  if (autoTranslationPending.get(el) === task) {
     autoTranslationPending.delete(el);
   }
-  if (success && generation === autoTranslationGeneration) {
-    autoTranslationCompleted.set(el, signature);
+  if (success && generation === autoTranslationGeneration && getInlineControls(el) === controls) {
+    controls.completedSignature = signature;
   }
   autoTranslationActive = Math.max(0, autoTranslationActive - 1);
   pumpAutoTranslationQueue();
 }
 
 function enqueueAutoTranslation(el) {
-  if (!isAutoTranslationEnabledForElement(el) || !el.isConnected) return;
+  if (!isAutoTranslationEnabledForElement(el) || !isCanonicalInlineTarget(el)) return;
+  const controls = getInlineControls(el);
+  if (!controls) return;
   const signature = getAutoTranslationSignature(el);
-  if (!signature || autoTranslationCompleted.get(el) === signature) return;
+  if (!signature || controls.completedSignature === signature) return;
   const generation = autoTranslationGeneration;
   const pending = autoTranslationPending.get(el);
   if (pending?.signature === signature && pending.generation === generation) return;
-  autoTranslationPending.set(el, { signature, generation });
-  autoTranslationQueue.push({ el, signature, generation });
+  const task = { el, signature, generation };
+  autoTranslationPending.set(el, task);
+  autoTranslationQueue.push(task);
   pumpAutoTranslationQueue();
 }
 
 function pumpAutoTranslationQueue() {
   while (autoTranslationActive < AUTO_TRANSLATION_MAX_CONCURRENT && autoTranslationQueue.length) {
     const task = autoTranslationQueue.shift();
-    const pending = autoTranslationPending.get(task.el);
-    if (!pending || pending.signature !== task.signature || pending.generation !== task.generation) {
-      continue;
-    }
+    if (autoTranslationPending.get(task.el) !== task) continue;
     if (
       task.generation !== autoTranslationGeneration
       || !autoTranslationVisibleTargets.has(task.el)
       || !isAutoTranslationEnabledForElement(task.el)
-      || !task.el.isConnected
+      || !isCanonicalInlineTarget(task.el)
     ) {
       autoTranslationPending.delete(task.el);
       continue;
@@ -739,41 +760,24 @@ function pumpAutoTranslationQueue() {
       continue;
     }
 
-    const result = ensureInlineResult(task.el);
-    if (!result) {
+    const controls = getInlineControls(task.el);
+    if (!controls) {
       autoTranslationPending.delete(task.el);
       continue;
     }
-    const container = getInlineContainer(task.el);
-    const btn = container?.querySelector(`.${TRANSLATE_BTN_CLASS}`) || null;
     const strings = getLocaleStrings(currentConfig.uiLang || currentConfig.targetLang);
     autoTranslationActive += 1;
-    const started = startInlineTranslation(task.el, btn, result, strings, {
+    const started = startInlineTranslation(task.el, controls.btn, controls.result, strings, {
       auto: true,
       signature: task.signature,
       generation: task.generation,
-      onComplete: (success) => finalizeAutoTranslation(
-        task.el,
-        task.signature,
-        task.generation,
-        success
-      )
+      onComplete: (success) => finalizeAutoTranslation(task, controls, success)
     });
     if (!started) {
       autoTranslationActive = Math.max(0, autoTranslationActive - 1);
       autoTranslationPending.delete(task.el);
     }
   }
-}
-
-function ensureInlineResult(el) {
-  const container = getInlineContainer(el);
-  if (!container) return null;
-  const existing = container.querySelector(`.${TRANSLATE_RESULT_CLASS}`);
-  if (existing) return existing;
-  const result = createResultContainer();
-  insertInlineControls(el, container, result);
-  return result;
 }
 
 function startInlineTranslation(el, btn, result, strings, options = {}) {
@@ -838,33 +842,23 @@ function startInlineTranslation(el, btn, result, strings, options = {}) {
   return true;
 }
 
-function enhanceInlineText(el) {
+function enhanceInlineText(el, force = false) {
   const container = getInlineContainer(el);
   if (!container) {
     return;
   }
 
-  const hasExisting = Boolean(
-    container.querySelector("[data-ai-translate]")
-  );
-  const removeExisting = () => {
-    container
-      .querySelectorAll("[data-ai-translate]")
-      .forEach((node) => node.remove());
-  };
   const buttonEnabled = isInlineTranslationEnabledForElement(el);
   const autoEnabled = isAutoTranslationEnabledForElement(el);
   if (!buttonEnabled && !autoEnabled) {
-    removeExisting();
+    clearInlineControls(el);
     observeAutoTranslationTarget(el, false);
-    inlineProcessedTexts.delete(el);
     return;
   }
 
   const text = getInlineText(el);
   const languageHint = getLanguageHint(el);
-  const previousText = inlineProcessedTexts.get(el);
-  if (previousText === text && hasExisting) {
+  if (!force && getInlineControls(el, container)?.text === text) {
     return;
   }
 
@@ -876,14 +870,13 @@ function enhanceInlineText(el) {
     if (detection?.text !== text) {
       const pending = { text, language: null, pending: true };
       inlineLanguageDetection.set(el, pending);
-      removeExisting();
-      inlineProcessedTexts.delete(el);
+      clearInlineControls(el);
       observeAutoTranslationTarget(el, false);
       globalThis.AITranslateLanguage.detectReliableLanguage(text, languageHint).then((language) => {
         if (inlineLanguageDetection.get(el) !== pending) return;
         pending.language = language;
         pending.pending = false;
-        if (el.isConnected && getInlineText(el) === text) enhanceInlineText(el);
+        if (isCanonicalInlineTarget(el) && getInlineText(el) === text) enhanceInlineText(el);
       });
       return;
     }
@@ -895,19 +888,14 @@ function enhanceInlineText(el) {
   const shouldAutoTranslate = autoEnabled && shouldTranslate;
   observeAutoTranslationTarget(el, shouldAutoTranslate);
 
+  clearInlineControls(el);
   if (!showButton && !shouldAutoTranslate) {
-    removeExisting();
-    inlineProcessedTexts.delete(el);
     return;
   }
 
-  if (hasExisting) {
-    removeExisting();
-  }
-  inlineProcessedTexts.set(el, text);
-
   const btn = showButton ? createTranslateButton() : null;
-  const result = showButton || shouldAutoTranslate ? createResultContainer() : null;
+  const result = createResultContainer();
+  const controls = { text, btn, result };
   const strings = getLocaleStrings(currentConfig.uiLang || currentConfig.targetLang);
   if (btn) {
     btn.textContent = strings.buttonIdle;
@@ -922,26 +910,32 @@ function enhanceInlineText(el) {
       entry.pending.then(ready, ready);
     }
     btn.addEventListener("click", () => {
-      if (btn.disabled) return;
+      if (btn.disabled || !isCanonicalInlineTarget(el) || getInlineControls(el) !== controls) return;
       startInlineTranslation(el, btn, result, strings, { manual: true, preparation, languageHint });
     });
   }
-  if (result) {
-    insertInlineControls(el, container, ...(btn ? [btn, result] : [result]));
-  }
+  insertInlineControls(el, container, ...(btn ? [btn, result] : [result]));
+  inlineControls.set(el, controls);
   if (shouldAutoTranslate && autoTranslationVisibleTargets.has(el)) {
     enqueueAutoTranslation(el);
   }
 }
 
-function scanForInlineTexts() {
-  document.querySelectorAll(INLINE_TRANSLATION_TEXT_SELECTOR).forEach(enhanceInlineText);
+function scanInlineTargets(targets, force = false) {
+  const canonical = [];
+  targets.forEach((el) => {
+    if (isCanonicalInlineTarget(el)) {
+      canonical.push(el);
+    } else {
+      clearInlineControls(el);
+      observeAutoTranslationTarget(el, false);
+    }
+  });
+  canonical.forEach((el) => enhanceInlineText(el, force));
 }
 
-function resetInlineProcessingState() {
-  document.querySelectorAll(INLINE_TRANSLATION_TEXT_SELECTOR).forEach((el) => {
-    inlineProcessedTexts.delete(el);
-  });
+function scanForInlineTexts(force = false) {
+  scanInlineTargets(document.querySelectorAll(INLINE_TRANSLATION_TEXT_SELECTOR), force);
 }
 
 function addInlineTarget(targets, node) {
@@ -951,13 +945,16 @@ function addInlineTarget(targets, node) {
     return;
   }
   if (node.nodeType !== 1) return;
-  if (node.matches(INLINE_TRANSLATION_TEXT_SELECTOR)) {
-    targets.add(node);
+  if (inlineControls.has(node)) targets.add(node);
+  if (isXInlinePage) {
+    const legacy = node.closest(X_LEGACY_TEXT_SELECTOR);
+    const article = node.closest(X_ARTICLE_TEXT_SELECTOR);
+    if (legacy) targets.add(legacy);
+    if (article) targets.add(article);
+    return;
   }
   const closest = node.closest(INLINE_TRANSLATION_TEXT_SELECTOR);
-  if (closest) {
-    targets.add(closest);
-  }
+  if (closest) targets.add(closest);
 }
 
 function collectInlineTargets(targets, node) {
@@ -970,11 +967,7 @@ function flushInlineTargetScan() {
   inlineScanScheduled = false;
   const targets = pendingInlineTargets;
   pendingInlineTargets = new Set();
-  targets.forEach((el) => {
-    if (el.isConnected) {
-      enhanceInlineText(el);
-    }
-  });
+  scanInlineTargets(targets);
 }
 
 function scheduleInlineTargetScan(targets) {
@@ -995,6 +988,7 @@ function handleInlineMutations(mutations) {
     addInlineTarget(targets, mutation.target);
     if (mutation.type === "childList") {
       mutation.addedNodes.forEach((node) => collectInlineTargets(targets, node));
+      mutation.removedNodes.forEach((node) => collectInlineTargets(targets, node));
     }
   });
   if (!targets.size) return;
@@ -1025,7 +1019,8 @@ function updateInlineObserver(forceFullScan = false) {
     inlineObserver.observe(document.documentElement, {
       childList: true,
       characterData: true,
-      subtree: true
+      subtree: true,
+      ...(isXInlinePage ? { attributeFilter: ["lang", "dir", "data-testid"] } : {})
     });
     forceFullScan = true;
   }
@@ -1035,8 +1030,7 @@ function updateInlineObserver(forceFullScan = false) {
   }
 
   if (forceFullScan) {
-    resetInlineProcessingState();
-    scanForInlineTexts();
+    scanForInlineTexts(true);
   }
 }
 
