@@ -6,7 +6,9 @@ if (window.__aiTranslateContentLoaded) {
 window.__aiTranslateContentLoaded = true;
 
 // X's current layout puts lang on the original post text.
-const X_ARTICLE_TEXT_SELECTOR = "article div[lang][dir].whitespace-pre-wrap";
+const X_TEXT_ATTRIBUTES_SELECTOR = "div[lang][dir]";
+const X_ARTICLE_TEXT_CANDIDATE = `article ${X_TEXT_ATTRIBUTES_SELECTOR}`;
+const X_ARTICLE_TEXT_SELECTOR = `${X_ARTICLE_TEXT_CANDIDATE}.whitespace-pre-wrap`;
 const X_LEGACY_TEXT_SELECTOR = '[data-testid="tweetText"]';
 const X_POST_TEXT_SELECTOR = `${X_LEGACY_TEXT_SELECTOR}, ${X_ARTICLE_TEXT_SELECTOR}`;
 const YOUTUBE_COMMENT_TEXT_SELECTOR = [
@@ -94,6 +96,9 @@ const isXInlinePage = /(^|\.)x\.com$/i.test(currentHostname)
   || /(^|\.)twitter\.com$/i.test(currentHostname);
 const isYoutubeInlinePage = /(^|\.)youtube\.com$/i.test(currentHostname);
 const INLINE_TRANSLATION_TEXT_SELECTOR = isXInlinePage ? X_POST_TEXT_SELECTOR : YOUTUBE_COMMENT_TEXT_SELECTOR;
+const DETACHED_INLINE_TEXT_SELECTOR = isXInlinePage
+  ? `${X_LEGACY_TEXT_SELECTOR}, ${X_TEXT_ATTRIBUTES_SELECTOR}, [data-ai-translate]`
+  : "#content-text, [data-ai-translate]";
 const shouldRunInlineTranslation = isInlineTranslationHost(currentHostname);
 
 function isContextInvalidationError(err) {
@@ -589,9 +594,11 @@ function isCanonicalInlineTarget(el) {
   if (!el.isConnected || el.closest(INLINE_TRANSLATION_TEXT_SELECTOR) !== el) return false;
   if (!isXInlinePage) return true;
   const legacy = el.closest(X_LEGACY_TEXT_SELECTOR);
-  if (legacy) return legacy === el;
-  // Legacy and article markup can wrap one another during a layout rollout.
-  return !el.querySelector(X_LEGACY_TEXT_SELECTOR);
+  if (legacy) return legacy === el && !el.parentElement?.closest?.(X_LEGACY_TEXT_SELECTOR);
+  if (el.querySelector(X_LEGACY_TEXT_SELECTOR)) return false;
+  // Use the outermost modern text block unless legacy markup disqualifies it.
+  const outer = el.parentElement?.closest(X_ARTICLE_TEXT_SELECTOR);
+  return !outer || Boolean(outer.querySelector(X_LEGACY_TEXT_SELECTOR));
 }
 
 // Rendered text keeps the source's paragraph breaks (innerText turns <br> and
@@ -959,21 +966,37 @@ function addInlineTarget(targets, node) {
   }
   if (node.nodeType !== 1) return;
   if (inlineControls.has(node)) targets.add(node);
-  if (isXInlinePage) {
-    const legacy = node.closest(X_LEGACY_TEXT_SELECTOR);
-    const article = node.closest(X_ARTICLE_TEXT_SELECTOR);
-    if (legacy) targets.add(legacy);
-    if (article) targets.add(article);
+  const closest = node.closest(INLINE_TRANSLATION_TEXT_SELECTOR);
+  if (!closest) return;
+  if (!isXInlinePage) {
+    targets.add(closest);
     return;
   }
-  const closest = node.closest(INLINE_TRANSLATION_TEXT_SELECTOR);
-  if (closest) targets.add(closest);
+  // A mutation can change the canonical target for the whole overlapping group.
+  let root = closest;
+  for (let ancestor = root.parentElement?.closest(X_POST_TEXT_SELECTOR); ancestor;
+       ancestor = root.parentElement?.closest(X_POST_TEXT_SELECTOR)) {
+    root = ancestor;
+  }
+  targets.add(root);
+  root.querySelectorAll(X_POST_TEXT_SELECTOR).forEach((el) => targets.add(el));
 }
 
 function collectInlineTargets(targets, node) {
   addInlineTarget(targets, node);
   if (!node || node.nodeType !== 1) return;
   node.querySelectorAll(INLINE_TRANSLATION_TEXT_SELECTOR).forEach((el) => targets.add(el));
+}
+
+function collectRemovedInlineTargets(targets, node) {
+  if (node.nodeType !== 1) return;
+  // The old source may no longer match a selector that requires a live ancestor.
+  const addTrackedSource = (candidate) => {
+    const source = inlineControlOwners.get(candidate) || candidate;
+    if (inlineControls.has(source)) targets.add(source);
+  };
+  addTrackedSource(node);
+  node.querySelectorAll(DETACHED_INLINE_TEXT_SELECTOR).forEach(addTrackedSource);
 }
 
 function flushInlineTargetScan() {
@@ -999,12 +1022,11 @@ function handleInlineMutations(mutations) {
   const targets = new Set();
   mutations.forEach((mutation) => {
     if (mutation.type === "attributes" && mutation.attributeName === "class"
-        && !inlineControls.has(mutation.target) && !mutation.target.matches(X_ARTICLE_TEXT_SELECTOR)) {
+        && !inlineControls.has(mutation.target) && !mutation.target.matches(X_ARTICLE_TEXT_CANDIDATE)) {
       return;
     }
     // An ancestor can change which nested post is canonical or what language it inherits.
     if (mutation.type === "attributes"
-        && (mutation.attributeName === "data-testid" || mutation.attributeName === "lang")
         && mutation.target !== document.documentElement && mutation.target !== document.body) {
       collectInlineTargets(targets, mutation.target);
     } else {
@@ -1019,11 +1041,7 @@ function handleInlineMutations(mutations) {
         else addInlineTarget(targets, adjacent);
       }
       mutation.addedNodes.forEach((node) => collectInlineTargets(targets, node));
-      mutation.removedNodes.forEach((node) => {
-        const owner = inlineControlOwners.get(node);
-        if (owner) targets.add(owner);
-        collectInlineTargets(targets, node);
-      });
+      mutation.removedNodes.forEach((node) => collectRemovedInlineTargets(targets, node));
     }
   });
   if (!targets.size) return;
