@@ -23,6 +23,7 @@ const INLINE_TRANSLATION_HOST_MATCHERS = [
 ];
 const TRANSLATE_BTN_CLASS = "ai-translate-btn";
 const TRANSLATE_RESULT_CLASS = "ai-translate-result";
+const INLINE_CONTROL_SELECTOR = `button.${TRANSLATE_BTN_CLASS}[data-ai-translate="button"], div.${TRANSLATE_RESULT_CLASS}[data-ai-translate="result"]`;
 const TRANSLATE_LOADING_CLASS = "ai-translate-loading";
 const SEND_MESSAGE_RETRY_DELAY_MS = 180;
 const SEND_MESSAGE_MAX_RETRIES = 1; // 1 retry after the initial attempt (2 attempts total)
@@ -747,7 +748,7 @@ function finalizeAutoTranslation(task, controls, success) {
 }
 
 function enqueueAutoTranslation(el) {
-  if (!isAutoTranslationEnabledForElement(el) || !isCanonicalInlineTarget(el)) return;
+  if (!isExtensionContextValid() || !isAutoTranslationEnabledForElement(el) || !isCanonicalInlineTarget(el)) return;
   const controls = getInlineControls(el);
   if (!controls) return;
   const signature = getAutoTranslationSignature(el, controls);
@@ -858,6 +859,7 @@ function startInlineTranslation(el, btn, result, strings, options = {}) {
 }
 
 function enhanceInlineText(el, force = false) {
+  if (!isExtensionContextValid()) return;
   const container = getInlineContainer(el);
   if (!container) {
     return;
@@ -1018,6 +1020,10 @@ function scheduleInlineTargetScan(targets) {
 }
 
 function handleInlineMutations(mutations) {
+  if (!isExtensionContextValid()) {
+    stopInlineObserver();
+    return;
+  }
   if (!isInlineTranslationEnabledForHost()) return;
   const targets = new Set();
   mutations.forEach((mutation) => {
@@ -1253,6 +1259,10 @@ function refreshContentConfig(endpointChanged = false) {
       "provider", "model", "deepseekThinkingEnabled"
     ].some((key) => previous[key] !== currentConfig[key]);
     const forceInlineRefresh = !contentConfigLoaded || endpointRefreshPending;
+    if (shouldRunInlineTranslation && !contentConfigLoaded) {
+      // A previous extension context can leave controls in the live document.
+      document.querySelectorAll(INLINE_CONTROL_SELECTOR).forEach((node) => node.remove());
+    }
     contentConfigLoaded = true;
     endpointRefreshPending = false;
     if (shouldRunInlineTranslation && (forceInlineRefresh || inlineSettingsChanged)) {
@@ -1296,8 +1306,6 @@ if (isExtensionContextValid()) {
   } catch (err) {
     // Ignore when extension context is invalidated.
   }
-} else {
-  updateInlineObserver(true);
 }
 
 function handleSelectionUpdate() {
