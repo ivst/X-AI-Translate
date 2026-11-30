@@ -985,6 +985,10 @@ function handleInlineMutations(mutations) {
   if (!isInlineTranslationEnabledForHost()) return;
   const targets = new Set();
   mutations.forEach((mutation) => {
+    if (mutation.type === "attributes" && mutation.attributeName === "class"
+        && !inlineControls.has(mutation.target) && !mutation.target.matches(X_ARTICLE_TEXT_SELECTOR)) {
+      return;
+    }
     addInlineTarget(targets, mutation.target);
     if (mutation.type === "childList") {
       mutation.addedNodes.forEach((node) => collectInlineTargets(targets, node));
@@ -1020,7 +1024,7 @@ function updateInlineObserver(forceFullScan = false) {
       childList: true,
       characterData: true,
       subtree: true,
-      ...(isXInlinePage ? { attributeFilter: ["lang", "dir", "data-testid"] } : {})
+      ...(isXInlinePage ? { attributeFilter: ["lang", "dir", "data-testid", "class"] } : {})
     });
     forceFullScan = true;
   }

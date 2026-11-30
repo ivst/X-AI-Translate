@@ -195,6 +195,7 @@ function manualTranslationHarness(config = {}, { strictGesture = false, availabi
   let timerId = 0;
   let intersection;
   let mutations;
+  let mutationOptions;
   const observed = new Set();
   let currentConfig = {
     provider: "chrome", sourceLang: "ja", targetLang: "en", selectionShortcut: true, ...config
@@ -218,7 +219,8 @@ function manualTranslationHarness(config = {}, { strictGesture = false, availabi
       removeChild(node) { this.children.splice(this.children.indexOf(node), 1); node.parentElement = null; },
       remove() { this.parentElement?.removeChild(this); },
       matches(selector) {
-        return (this.postSelector && includesSelector(selector, this.postSelector))
+        return (this.postSelector && includesSelector(selector, this.postSelector)
+          && (this.postSelector !== currentPostSelector || this.classList.contains("whitespace-pre-wrap")))
           || (selector === "[lang]" && Boolean(this.lang))
           || (selector === "[data-ai-translate]" && Boolean(this.dataset.aiTranslate))
           || `.${this.className}` === selector;
@@ -238,10 +240,14 @@ function manualTranslationHarness(config = {}, { strictGesture = false, availabi
   const body = element();
   Object.defineProperty(body, "isConnected", { value: true });
   body.appendChild(container);
-  const post = (selector, text, innerText = text, lang = "ja") => Object.assign(element(), {
-    postSelector: selector, textContent: text, innerText, lang,
-    getAttribute(name) { return name === "lang" ? this.lang || null : null; }
-  });
+  const post = (selector, text, innerText = text, lang = "ja") => {
+    const node = Object.assign(element(), {
+      postSelector: selector, textContent: text, innerText, lang,
+      getAttribute(name) { return name === "lang" ? this.lang || null : null; }
+    });
+    if (selector === currentPostSelector) node.classList.add("whitespace-pre-wrap");
+    return node;
+  };
   const tweet = post(postSelector, tweetText, tweetInnerText, tweetLang);
   const media = element();
   container.appendChild(tweet);
@@ -296,7 +302,8 @@ function manualTranslationHarness(config = {}, { strictGesture = false, availabi
     },
     MutationObserver: class {
       constructor(callback) { mutations = callback; }
-      observe() {} disconnect() {}
+      observe(_root, options) { mutationOptions = options; }
+      disconnect() {}
     },
     setTimeout(callback, delay) { timers.set(++timerId, { callback, delay }); return timerId; },
     clearTimeout(id) { timers.delete(id); }
@@ -317,6 +324,7 @@ function manualTranslationHarness(config = {}, { strictGesture = false, availabi
     requests, translations, container, body, tweet, media, click, selection, post, observed,
     receiveLocal: (message) => new Promise(resolve => documentEvents.runtimeMessage(message, { id: "extension" }, resolve)),
     context,
+    mutationOptions,
     makeVisible: (target = tweet) => intersection([{ target, isIntersecting: true }]),
     mutate: (...records) => {
       mutations(records);
@@ -386,6 +394,28 @@ test("X scans prefer the legacy text when either layout wraps the other", () => 
   assert.deepEqual([...initial.observed], [initial.tweet]);
   assert.ok(initial.container.querySelector(".ai-translate-btn"));
   assert.equal(initial.tweet.querySelector(".ai-translate-btn"), null);
+});
+
+test("X recognizes and clears a post when its text class changes in place", () => {
+  const h = manualTranslationHarness({ provider: "googletranslate", enableXAutoTranslation: true }, {
+    postSelector: currentPostSelector,
+    setup({ tweet }) { tweet.classList.remove("whitespace-pre-wrap"); }
+  });
+  assert.ok(h.mutationOptions.attributeFilter.includes("class"));
+  assert.equal(h.container.querySelector(".ai-translate-btn"), null);
+  const mutation = { type: "attributes", attributeName: "class", target: h.tweet };
+
+  h.tweet.classList.add("whitespace-pre-wrap");
+  h.mutate(mutation);
+  const button = h.container.querySelector(".ai-translate-btn");
+  assert.ok(button);
+  assert.ok(h.observed.has(h.tweet));
+
+  h.tweet.classList.remove("whitespace-pre-wrap");
+  h.mutate(mutation);
+  assert.equal(button.isConnected, false);
+  assert.equal(h.container.querySelector(".ai-translate-result"), null);
+  assert.equal(h.observed.has(h.tweet), false);
 });
 
 test("X siblings keep distinct manual and automatic results after a rescan", () => {
