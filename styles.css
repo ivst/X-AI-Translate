@@ -35,6 +35,13 @@
   white-space: pre-wrap;
 }
 
+:root[data-ai-translate-inline-managed] :is(
+  button.ai-translate-btn[data-ai-translate="button"],
+  div.ai-translate-result[data-ai-translate="result"]
+):not([data-ai-translate-inline-current]) {
+  display: none !important;
+}
+
 .ai-translate-overlay {
   position: fixed;
   right: 16px;
